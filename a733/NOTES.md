@@ -489,3 +489,9 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   (green LED on/blinking, owner). IOKit quiet, clean triple-press shutdown. Not yet checked by the
   owner in an app (Safari); possible next items: watch softwareupdated (OTA download attempts),
   IOKit-visible interface for Settings, gigabit (partner offered only 100 Mbit/s here).
+- **2026-11-03, restoring the card after another OS:** the clean iOS root (`ios16-gui-first.img`,
+  sha256 4b44e310...) and the original 64 MiB card start (`OrangePi4Pro-UEFI-v59.2-SD-AUTO-2.4.48.571.img`,
+  boot loader + partition 1 identical to the card backup) now live in the local `ios-a733\images`
+  folder (outside the repo). Procedure: write that 64 MiB image with Rufus/Etcher, then
+  `a733_sdcard_layout.py apply`, `write-ios`, and `a733_bootpart.py write` the v17 partition 1
+  (`--expect-current a5c418d3...b001`), each with the DISK confirmation (local runbook script).

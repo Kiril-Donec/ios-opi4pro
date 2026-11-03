@@ -12,10 +12,10 @@ index 5f413e4..4d3ea20 100644
  bsd/dev/sweet_touch.c			standard
 diff --git a/bsd/dev/a733_eth.c b/bsd/dev/a733_eth.c
 new file mode 100644
-index 0000000..a92d8b8
+index 0000000..27c0677
 --- /dev/null
 +++ b/bsd/dev/a733_eth.c
-@@ -0,0 +1,1403 @@
+@@ -0,0 +1,1420 @@
 +/*
 + * Allwinner A733 / Orange Pi 4 Pro gigabit Ethernet (gmac0), first stage.
 + *
@@ -63,6 +63,8 @@ index 0000000..a92d8b8
 +#include <net/bpf.h>
 +#include <net/if_media.h>
 +#include <net/route.h>
++#include <net/dlil.h>
++#include <sys/kern_event.h>
 +#include <netinet/in.h>
 +
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
@@ -1098,6 +1100,19 @@ index 0000000..a92d8b8
 +	}
 +}
 +
++/*
++ * Link state to configd: KernelEventMonitor and IPConfiguration learn a link
++ * change from KEV_DL_LINK_ON/OFF (board test #21: the cable came up three
++ * minutes after boot, configd had seen it inactive and never started DHCP;
++ * ios-sweet patch 0081 does the same for its USB Ethernet).
++ */
++static void
++eth_link_event(bool up)
++{
++	(void)dlil_post_msg(eth.ifp, KEV_DL_SUBCLASS, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF, NULL, 0, FALSE);
++	printf("A733 ETH: link %s event posted for configd\n", up ? "ON" : "OFF");
++}
++
 +static void
 +eth_link_check(void)
 +{
@@ -1122,6 +1137,7 @@ index 0000000..a92d8b8
 +		    full ? "full" : "half", anlpar, gsts);
 +		if (eth.ifp) {
 +			ifnet_set_flags(eth.ifp, IFF_RUNNING, IFF_RUNNING);
++			eth_link_event(true);
 +		}
 +	} else if (!up && eth.link) {
 +		eth.link = false;
@@ -1130,6 +1146,7 @@ index 0000000..a92d8b8
 +		    eth.rx_frames, eth.tx_frames, eth.rx_errors, eth.tx_drops);
 +		if (eth.ifp) {
 +			ifnet_set_flags(eth.ifp, 0, IFF_RUNNING);
++			eth_link_event(false);
 +		}
 +	}
 +}
@@ -1420,10 +1437,10 @@ index 0000000..a92d8b8
 +#endif /* !A733_ETH_HOST_TEST */
 +#endif /* ARM64_BOARD_CONFIG_SWEET || A733_ETH_HOST_TEST */
 diff --git a/bsd/dev/a733_firstboot.c b/bsd/dev/a733_firstboot.c
-index e4e5c17..dab5031 100644
+index e4e5c17..58ba699 100644
 --- a/bsd/dev/a733_firstboot.c
 +++ b/bsd/dev/a733_firstboot.c
-@@ -184,6 +184,92 @@ fb_file_has(const char *path, const char *needle)
+@@ -184,6 +184,137 @@ fb_file_has(const char *path, const char *needle)
  	return false;
  }
  
@@ -1513,14 +1530,60 @@ index e4e5c17..dab5031 100644
 +	}
 +}
 +
++/*
++ * launchd jobs that only cost CPU and card I/O here (board tests #20/#21): no
++ * FairPlay hardware and no Bluetooth chip, so fairplayd.H2 (KeepAlive) and
++ * bluetoothd (KeepAlive unless it exits cleanly) relaunch every ~10 s, ~38
++ * times in 7 minutes each; and with the network up softwareupdated /
++ * softwareupdateservicesd would fetch iOS updates onto the card. launchd keeps
++ * the system domain's disabled jobs in /private/var/db/com.apple.xpc.launchd/
++ * disabled.plist (label -> true; what "launchctl disable system/LABEL" writes).
++ * Written whole once (own marker); boot-arg a733disable=0 off, =2 rewrite.
++ */
++#define LD_FILE         "/private/var/db/com.apple.xpc.launchd/disabled.plist"
++#define LD_MARKER       "/private/var/root/.a733-launchd-disabled-v1"
++
++static const char ld_body[] =
++    "\t<key>com.apple.fairplayd.H2</key>\n\t<true/>\n"
++    "\t<key>com.apple.bluetoothd</key>\n\t<true/>\n"
++    "\t<key>com.apple.mobile.softwareupdated</key>\n\t<true/>\n"
++    "\t<key>com.apple.softwareupdateservicesd</key>\n\t<true/>\n";
++
++static void
++fb_launchd_disabled(void)
++{
++	uint32_t mode = 1;
++	PE_parse_boot_argn("a733disable", &mode, sizeof(mode));
++	if (mode == 0) {
++		return;
++	}
++	if (mode != 2 && fb_exists(LD_MARKER)) {
++		printf("A733 DISABLED: done before (%s)\n", LD_MARKER);
++		return;
++	}
++	if (!fb_exists("/private/var/db/com.apple.xpc.launchd")) {
++		printf("A733 DISABLED: /private/var/db/com.apple.xpc.launchd missing, not an iOS root; skipped\n");
++		return;
++	}
++	bool had = fb_exists(LD_FILE);
++	int error = fb_write(LD_FILE, FB_HEAD, ld_body, FB_TAIL, 0, 0644);
++	printf("A733 DISABLED: %s (fairplayd.H2, bluetoothd, softwareupdated, softwareupdateservicesd) %s (%d)\n",
++	    LD_FILE, error ? "FAILED" : had ? "written over the old one" : "written", error);
++	if (!error) {
++		error = fb_write(LD_MARKER, "", "A733 launchd disabled jobs v1\n", "", 0, 0644);
++		printf("A733 DISABLED: marker %s (%d)\n", error ? "FAILED" : "written", error);
++	}
++}
++
  void a733_firstboot_tweaks(void);
  
  void
-@@ -193,6 +279,7 @@ a733_firstboot_tweaks(void)
+@@ -193,6 +324,8 @@ a733_firstboot_tweaks(void)
  	uint32_t mode = 1;
  	unsigned ok = 0, failed = 0;
  
 +	fb_netprefs();
++	fb_launchd_disabled();
  	PE_parse_boot_argn("a733setupskip", &mode, sizeof(mode));
  	if (mode == 0) {
  		return;

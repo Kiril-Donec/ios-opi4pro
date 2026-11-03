@@ -221,3 +221,11 @@ struct rtentry {
 };
 struct rtentry *rtalloc1(struct sockaddr *dst, int report, uint32_t ignflags);
 void rtfree(struct rtentry *rt);
+
+/* link events for configd (bsd/net/dlil.h, bsd/net/net_kev.h) */
+#define KEV_DL_SUBCLASS 2
+#define KEV_DL_LINK_OFF 12
+#define KEV_DL_LINK_ON 13
+struct net_event_data;
+int dlil_post_msg(struct ifnet *ifp, u_int32_t event_subclass, u_int32_t event_code,
+    struct net_event_data *event_data, u_int32_t event_data_len, boolean_t suppress_generation);

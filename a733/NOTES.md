@@ -495,3 +495,12 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   folder (outside the repo). Procedure: write that 64 MiB image with Rufus/Etcher, then
   `a733_sdcard_layout.py apply`, `write-ios`, and `a733_bootpart.py write` the v17 partition 1
   (`--expect-current a5c418d3...b001`), each with the DISK confirmation (local runbook script).
+- **Board test #21 (v17):** the Ethernet link came up ~3 min after boot; configd had read en3 as
+  link-inactive (SIOCGIFMEDIA) and, without a KEV_DL_LINK_ON event, never started its DHCP: the kernel
+  client got 192.168.0.190 but no default route, so apps (App Store launched 3x, no crash) loaded
+  nothing and the clock stayed at 1969. fairplayd.H2 / bluetoothd relaunched ~38x each in 7 min.
+  **9999w v6:** `dlil_post_msg(KEV_DL_LINK_ON/OFF)` on link changes (as ios-sweet 0081); first-boot
+  code writes /private/var/db/com.apple.xpc.launchd/disabled.plist (fairplayd.H2, bluetoothd,
+  softwareupdated, softwareupdateservicesd; marker .a733-launchd-disabled-v1, boot-arg a733disable).
+  Image v18 also sets boot-arg sweetfb_hz=30. Memory note: the board has 4 GiB (DT memory
+  0x40000000 + 4 GiB, reserved bl31 0x48000000 + 16 MiB); XNU uses only the top 1 GiB (0x100000000).

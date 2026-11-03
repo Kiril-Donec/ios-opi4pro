@@ -27,7 +27,7 @@ TESTS = A733 / "tests"
 NET_HEADERS = ("sys/errno.h", "kern/locks.h", "sys/kpi_mbuf.h", "sys/kpi_socket.h", "sys/sockio.h", "net/if.h",
                "net/if_types.h", "net/ethernet.h", "net/if_ether.h", "net/ether_if_module.h",
                "net/kpi_interface.h", "net/kpi_protocol.h", "netinet/in.h", "net/bpf.h", "net/if_media.h",
-               "net/route.h")
+               "net/route.h", "net/dlil.h", "sys/kern_event.h")
 
 
 class EthPatch(unittest.TestCase):
@@ -189,9 +189,35 @@ class EthPatch(unittest.TestCase):
             self.assertRegex(u, r"^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$")
         self.assertIn('#define NP_FILE         NP_DIR "/preferences.plist"', fb)
         self.assertIn('#define NP_DIR          "/private/var/preferences/SystemConfiguration"', fb)
-        self.assertIn('+\tfb_netprefs();\n \tPE_parse_boot_argn("a733setupskip"',
+        self.assertIn('+\tfb_netprefs();\n+\tfb_launchd_disabled();\n \tPE_parse_boot_argn("a733setupskip"',
                       "\n".join(self.sections["bsd/dev/a733_firstboot.c"]))
         self.assertIn('PE_parse_boot_argn("a733netprefs", &mode, sizeof(mode));', fb)
+
+    def test_link_events(self) -> None:
+        code = self.code
+        # Board test #21: configd saw en3 without a link at start and never heard it come up.
+        self.assertIn("(void)dlil_post_msg(eth.ifp, KEV_DL_SUBCLASS, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF, NULL, 0, FALSE);",
+                      code)
+        self.assertIn("ifnet_set_flags(eth.ifp, IFF_RUNNING, IFF_RUNNING);\n\t\t\teth_link_event(true);", code)
+        self.assertIn("ifnet_set_flags(eth.ifp, 0, IFF_RUNNING);\n\t\t\teth_link_event(false);", code)
+
+    def test_launchd_disabled_plist(self) -> None:
+        import plistlib
+        fb = "\n".join(l[1:] for l in self.sections["bsd/dev/a733_firstboot.c"] if l.startswith("+"))
+        body = fb[fb.index("static const char ld_body[] =") + len("static const char ld_body[] ="):]
+        body = body[:body.index(";\n")]
+        text = "".join(lit.encode().decode("unicode_escape") for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', body))
+        head = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n')
+        disabled = plistlib.loads((head + text + "</dict>\n</plist>\n").encode())
+        # Labels as in the image's /System/Library/xpc/launchd.plist (LaunchDaemons).
+        self.assertEqual(disabled, {"com.apple.fairplayd.H2": True, "com.apple.bluetoothd": True,
+                                    "com.apple.mobile.softwareupdated": True,
+                                    "com.apple.softwareupdateservicesd": True})
+        self.assertIn('#define LD_FILE         "/private/var/db/com.apple.xpc.launchd/disabled.plist"', fb)
+        self.assertIn('PE_parse_boot_argn("a733disable", &mode, sizeof(mode));', fb)
+        self.assertIn("+\tfb_netprefs();\n+\tfb_launchd_disabled();",
+                      "\n".join(self.sections["bsd/dev/a733_firstboot.c"]))
 
     @unittest.skipUnless(CC, "no host C compiler")
     def test_logic_host(self) -> None:

@@ -460,7 +460,7 @@ def hfs_set_journaled(dev: Device, info: dict, journaled: bool, backup_dir: Path
     if not confirm():
         raise LayoutError("aborted: confirmation not given")
     backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     base = backup_dir / f"card{info['Number']}-hfs-headers-before-{stamp}"
     base.with_suffix(".bin").write_bytes(primary + alternate)
     base.with_suffix(".json").write_text(json.dumps(

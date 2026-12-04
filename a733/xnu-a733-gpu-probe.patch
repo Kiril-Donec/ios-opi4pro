@@ -12,10 +12,10 @@ index 4d3ea20..65f3e76 100644
  bsd/dev/sweet_touch.c			standard
 diff --git a/bsd/dev/a733_gpu.c b/bsd/dev/a733_gpu.c
 new file mode 100644
-index 0000000..319d89a
+index 0000000..f623dbc
 --- /dev/null
 +++ b/bsd/dev/a733_gpu.c
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,141 @@
 +/*
 + * Allwinner A733 GPU (Imagination PowerVR BXM-4-64 MC1), first step of the
 + * iOS GPU port (a733/GPU-PLAN-RU.md, step 1): power the core on at a safe
@@ -43,6 +43,7 @@ index 0000000..319d89a
 +#ifndef A733_GPU_HOST_TEST
 +#include <sys/param.h>
 +#include <sys/systm.h>
++#include <kern/clock.h>
 +#include <machine/machine_routines.h>
 +#include <pexpert/pexpert.h>
 +#include <pexpert/device_tree.h>

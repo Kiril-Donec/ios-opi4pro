@@ -49,6 +49,8 @@ class GpuProbePatch(unittest.TestCase):
         # Restored afterwards.
         self.assertIn("wr32(ccu, GPU_CCU_BGR, bgr0);\n\twr32(ccu, GPU_CCU_CLK, clk0 | GPU_CCU_CLK_UPD);", self.code)
         self.assertIn('PE_parse_boot_argn("a733gpu", &on, sizeof(on));', self.code)
+        # delay() is declared in kern/clock.h; the host stubs declare it too, so check the include itself.
+        self.assertIn("#include <kern/clock.h>", self.code)
         # No PMIC writes: the voltage is only read.
         self.assertNotIn("twi_write", self.power)
         self.assertIn("a733_gpu_probe(mv);", self.power)

@@ -517,3 +517,13 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
     (board test #5 aborted without it); an iPhone X at 750x1624@2x has none.
   - New info (memory notes): open PowerVR GL/GLES 3.2 (Expej, native Gallium driver, no Zink) runs on
     the board under Debian; makes the GPU path in GPU-PLAN-RU.md shorter (eagl needs GLES).
+- **2026-12-04, image v19 built (not on a card):** kernel CI 47340746197 (commit 6577f93, first build on
+  macos-15 / Xcode 16 with patch 9999y `xnu-a733-xcode16-iig.patch`: `IORPC.kernelContent` as in
+  xnu-10063, set at both kernel IORPC construction sites; macos-14 runners were retired), CI ADT
+  reproduces its 2cpu payload b69e2ddf... byte for byte; Stage0 body 41e0027a96972b46 (2 GiB; differs
+  from the card's 68d2e755... in 26 bytes: the constants and the screen string); payload phys_base
+  0xC0000000 / mem_size 0x80000000, ADT dram-base/size the same; boot-arg sweetfb_hz=30; partition 1
+  image `backups\card1-part1-sdroot-v19-cf3-7cpu-20261204.img` 5f4eb3d1...a5d0. Needs a card with iOS:
+  the restore runbook (`ref\restore-ios-card.ps1`) still writes v17; write v19 over it afterwards
+  (`--expect-current 106f4a01...bec1`). If Stage0 refuses ("LIVE FDT RAM UNSAFE") or the board hangs,
+  the 0xC0000000 range is not free under U-Boot: go back to the v17/v18 image.

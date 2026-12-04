@@ -536,3 +536,11 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   clock register restored. Log lines `A733 GPU:`. Boot-arg a733gpu=0 skips it. Risk: if the PPU GPU
   power domains are off on this board (they are on at reset on the Radxa), the register read can
   hang the bus -> board freeze 5 s after the power thread starts; fall back to v19.
+- **2026-12-04, image v20 built (not on a card):** kernel CI 47370560056 (commit 476fe1c; first try
+  failed on `delay()` without `<kern/clock.h>`, one rerun after a macOS runner capacity cancel).
+  Kernel has every marker of v19 plus "A733 GPU: on at 300 MHz"; CI 2cpu payload reproduced
+  (add89bc5...7462). ADT `/a733-gpu` reg 0x01800000 + 0x90000, ccu-reg 0x02002000 + 0x2000.
+  Payload cf3 72b0f3da...c198, Stage0 2 GiB (body 41e0027a96972b46), partition 1 image
+  `backups\card1-part1-sdroot-v20-cf3-7cpu-20261204.img` 1eb5cf90...e66e (fsck clean), built with
+  `ref/repack20.sh`. Same card procedure as v19; if it freezes ~5 s into the power thread, boot v19 or
+  add `a733gpu=0`.

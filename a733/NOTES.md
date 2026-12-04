@@ -543,4 +543,14 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   Payload cf3 72b0f3da...c198, Stage0 2 GiB (body 41e0027a96972b46), partition 1 image
   `backups\card1-part1-sdroot-v20-cf3-7cpu-20261204.img` 1eb5cf90...e66e (fsck clean), built with
   `ref/repack20.sh`. Same card procedure as v19; if it freezes ~5 s into the power thread, boot v19 or
-  add `a733gpu=0`.
+  add `a733gpu=0`. **Superseded by v21, do not use**: v20 assumes ahb-gpu0, mbus-gpu0 and GPU_TOP on.
+- **2026-12-05, Debian register dump** (`ref/scripts/gpu_regs.py`, details in GPU-PLAN-RU.md): the
+  vendor kernel drops AHB 0x5C0 bit 7, MBUS 0x5E0 bit 16 and PCK-600 GPU_TOP (0x07065000) with GPU
+  runtime suspend; GPU_CORE PWSR stays 8; R_CCU 0x1AC bit 0 (bus-r-ppu) on.
+- **2026-12-05, image v21 built (not on a card):** probe 9999z now switches on bus-r-ppu, GPU_TOP
+  (PWPR = 8, poll PWSR), ahb-gpu0 and mbus-gpu0 if needed, touches GPU registers only when GPU_TOP
+  and GPU_CORE report on ("GPU registers not touched" otherwise), and undoes what it switched on.
+  ADT `/a733-gpu` + `ppu-reg` 0x07065000 + 0x2000, `rccu-reg` 0x07010000. Commit 0cbfeac, kernel
+  CI 47439220518, CI 2cpu payload reproduced (fb8a884a...7152). Payload cf3 c9cb35b0...e524, image
+  `backups\card1-part1-sdroot-v21-cf3-7cpu-20261205.img` 1e97ee95...c3c6 (fsck clean), `ref/repack21.sh`.
+  Same card procedure as v19; fallback v19 or `a733gpu=0`.

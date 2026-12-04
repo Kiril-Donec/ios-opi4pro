@@ -39,15 +39,33 @@ class GpuProbePatch(unittest.TestCase):
         self.assertIn("+bsd/dev/a733_gpu.c\t\t\tstandard", "\n".join(self.sections["bsd/conf/files"]))
 
     def test_register_writes(self) -> None:
-        # CCU: only the gpu0 clock and its bus gate/reset register; the GPU itself is only read.
-        self.assertEqual(sorted(set(re.findall(r"wr32\(ccu, (\w+),", self.code))), ["GPU_CCU_BGR", "GPU_CCU_CLK"])
+        # CCU: the gpu0 clock, its bus gate/reset register and the ahb-gpu0/mbus-gpu0 gates; R_CCU: the
+        # PPU bus gate; PPU: only the GPU_TOP policy register. The GPU itself is only read.
+        self.assertEqual(sorted(set(re.findall(r"wr32\(ccu, (\w+),", self.code))),
+                         ["GPU_CCU_AHB_GATES", "GPU_CCU_BGR", "GPU_CCU_CLK", "GPU_CCU_MBUS_GATES"])
+        self.assertEqual(sorted(set(re.findall(r"wr32\(rccu, (\w+),", self.code))), ["GPU_RCCU_PPU_BGR"])
+        self.assertEqual(sorted(set(re.findall(r"wr32\(ppu, (\w+),", self.code))), ["PPU_PWPR"])
         self.assertNotIn("wr32(gpu", self.code)
         self.assertRegex(self.code, r"#define GPU_CCU_CLK\s+0x0b20")
         self.assertRegex(self.code, r"#define GPU_CCU_BGR\s+0x0b24")
         self.assertRegex(self.code, r"#define GPU_CCU_MUX_PERI0_300M\s+4u")
+        self.assertRegex(self.code, r"#define GPU_CCU_AHB_GATES\s+0x05c0")
+        self.assertRegex(self.code, r"#define GPU_CCU_AHB_GPU0\s+\(1u << 7\)")
+        self.assertRegex(self.code, r"#define GPU_CCU_MBUS_GATES\s+0x05e0")
+        self.assertRegex(self.code, r"#define GPU_CCU_MBUS_GPU0\s+\(1u << 16\)")
+        self.assertRegex(self.code, r"#define GPU_RCCU_PPU_BGR\s+0x01ac")
+        self.assertRegex(self.code, r"#define PPU_GPU_CORE\s+0x1000")
         self.assertRegex(self.code, r"#define ROGUE_CR_CORE_ID_PBVNC\s+0x0020")
-        # Restored afterwards.
-        self.assertIn("wr32(ccu, GPU_CCU_BGR, bgr0);\n\twr32(ccu, GPU_CCU_CLK, clk0 | GPU_CCU_CLK_UPD);", self.code)
+        # GPU registers are read only when both power domains report on.
+        guard = self.code.index("if (!gpu_ppu_on(top_pwsr) || !gpu_ppu_on(core_pwsr))")
+        self.assertLess(guard, self.code.index("rd32(gpu,"))
+        self.assertLess(self.code.index("wr32(ppu, PPU_PWPR, gpu_ppu_policy(top_pwpr, true))"), guard)
+        # Restored afterwards, the power domain only if this probe switched it on.
+        self.assertRegex(self.code, r"wr32\(ccu, GPU_CCU_BGR, bgr0\);\s+wr32\(ccu, GPU_CCU_CLK, clk0 \| GPU_CCU_CLK_UPD\);")
+        self.assertRegex(self.code, r"if \(set_top\) \{\s+wr32\(ppu, PPU_PWPR, gpu_ppu_policy\(rd32\(ppu, PPU_PWPR\), false\)\)")
+        self.assertIn("& ~GPU_CCU_AHB_GPU0", self.code)
+        self.assertIn("& ~GPU_CCU_MBUS_GPU0", self.code)
+        self.assertIn("& ~GPU_RCCU_PPU_GATE", self.code)
         self.assertIn('PE_parse_boot_argn("a733gpu", &on, sizeof(on));', self.code)
         # delay() is declared in kern/clock.h; the host stubs declare it too, so check the include itself.
         self.assertIn("#include <kern/clock.h>", self.code)
@@ -60,6 +78,9 @@ class GpuProbePatch(unittest.TestCase):
         self.assertIn('extra.append(Node("a733-gpu", [', tool)
         self.assertIn("GPU_BASE = 0x01800000", tool)
         self.assertIn("GPU_SIZE = 0x90000", tool)
+        self.assertIn("GPU_PPU_BASE = 0x07065000", tool)
+        self.assertIn('("ppu-reg", u64(GPU_PPU_BASE, GPU_PPU_SIZE))', tool)
+        self.assertIn('("rccu-reg", u64(R_CCU_BASE, 0x1000))', tool)
 
     @unittest.skipUnless(CC, "no host C compiler")
     def test_logic_host(self) -> None:

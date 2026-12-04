@@ -23,6 +23,17 @@ main(void)
 	CHECK(gpu_ccu_clk(0x00000000u, GPU_CCU_MUX_PERI0_300M) == 0x8c000000u);
 	CHECK(gpu_ccu_clk(0x8300000cu, GPU_CCU_MUX_PERI0_300M) == 0x8c000000u);
 	CHECK(gpu_ccu_clk(0x00400000u, 0) == 0x88400000u);
+	/* The board's own register: Linux had gpu0 at 0x80000000 (pll-gpu, enabled). */
+	CHECK(gpu_ccu_clk(0x80000000u, GPU_CCU_MUX_PERI0_300M) == 0x8c000000u);
+
+	/* PCK-600 PPU: bits 3:0 = 8 on, 0 off (Debian dump: GPU_TOP 8 active, 0 suspended). */
+	CHECK(gpu_ppu_on(0x00000008u));
+	CHECK(!gpu_ppu_on(0x00000000u));
+	CHECK(!gpu_ppu_on(0x00000002u));
+	CHECK(gpu_ppu_on(0x00000108u));
+	CHECK(gpu_ppu_policy(0x00000000u, true) == 0x00000008u);
+	CHECK(gpu_ppu_policy(0x00000108u, false) == 0x00000100u);
+	CHECK(gpu_ppu_policy(0x0000010fu, true) == 0x00000108u);
 	if (failures) {
 		printf("%d failures\n", failures);
 		return 1;

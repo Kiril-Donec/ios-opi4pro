@@ -75,6 +75,8 @@ GMAC0_SYSCON = 0x04508000
 PIO_BASE = 0x02000000
 GPU_BASE = 0x01800000      # PowerVR BXM-4-64 MC1 (img,gpu), incl. the DVFS block at +0x80000
 GPU_SIZE = 0x90000
+GPU_PPU_BASE = 0x07065000  # PCK-600 PPU of GPU_TOP (domain 5); GPU_CORE's follows at +0x1000
+GPU_PPU_SIZE = 0x2000
 ETH_DMA_BASE = 0x60100000      # 32-bit DMA window after the USB one: descriptors + buffers
 ETH_DMA_SIZE = 0x40000
 ETH_PHY_ADDR = 1
@@ -320,6 +322,8 @@ def build(*, ios_display: bool = False, sdmmc: bool = False, a76_pair: bool = Fa
             ("compatible", cstr("img,gpu")),
             ("reg", u64(GPU_BASE, GPU_SIZE)),
             ("ccu-reg", u64(CCU_BASE, CCU_SIZE)),
+            ("ppu-reg", u64(GPU_PPU_BASE, GPU_PPU_SIZE)),
+            ("rccu-reg", u64(R_CCU_BASE, 0x1000)),
         ]))
     if eth:
         # Polled, no "interrupts" (see /a733-sdmmc).

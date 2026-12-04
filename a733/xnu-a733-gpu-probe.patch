@@ -12,10 +12,10 @@ index 4d3ea20..65f3e76 100644
  bsd/dev/sweet_touch.c			standard
 diff --git a/bsd/dev/a733_gpu.c b/bsd/dev/a733_gpu.c
 new file mode 100644
-index 0000000..f623dbc
+index 0000000..13997e5
 --- /dev/null
 +++ b/bsd/dev/a733_gpu.c
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,236 @@
 +/*
 + * Allwinner A733 GPU (Imagination PowerVR BXM-4-64 MC1), first step of the
 + * iOS GPU port (a733/GPU-PLAN-RU.md, step 1): power the core on at a safe
@@ -29,9 +29,17 @@ index 0000000..f623dbc
 + *   - CCU 0x0B20 "gpu0": enable bit 31, mux 26:24 (4 = pll-peri0-300m), divider
 + *     3:0 (0 = /1), bit 27 latches the update (UPD_KEY_VALUE);
 + *   - CCU 0x0B24: bus gate bit 0, reset bit 16;
-+ *   - AHB (0x05C0 bit 7) and MBUS (0x05E0 bit 16) master gates are CLK_IS_CRITICAL
-+ *     (already on); the PPU power domains gpu_top/gpu_core are on at reset.
-+ * 300 MHz is below every OPP of the board, so the boot voltage is enough.
++ *   - AHB 0x05C0 bit 7 ("ahb-gpu0") and MBUS 0x05E0 bit 16 ("mbus-gpu0") gates: NOT critical,
++ *     the vendor kernel drops them with the GPU in runtime suspend (register dump on Debian,
++ *     a733/GPU-PLAN-RU.md), so they are switched on here if clear;
++ *   - PCK-600 power domains (0x07060000, 0x1000 each): GPU_TOP = #5 (0x07065000), GPU_CORE = #6.
++ *     PWPR +0 / PWSR +8, bits 3:0 = 8 on, 0 off. The vendor kernel switches GPU_TOP off in runtime
++ *     suspend; GPU_CORE stays 8 and does not accept software requests. GPU_TOP is powered on here
++ *     if needed (genpd's sequence: PWPR = 8, poll PWSR); if either domain is not on, the GPU
++ *     registers are not touched (a read would hang the bus). The PPU's own bus gate is R_CCU
++ *     0x1AC bit 0 ("bus-r-ppu"), also switched on if clear.
++ * 300 MHz is below every OPP of the board, so the boot voltage is enough. Everything this probe
++ * switched on is switched off again afterwards.
 + *
 + * ROGUE_CR_CORE_ID__PBVNC (0x20, 64 bit): B 63:48, V 47:32, N 31:16, C 15:0 —
 + * expected 36.56.104.183. Older cores: CORE_ID (0x18), CORE_REVISION (0x20).
@@ -66,6 +74,19 @@ index 0000000..f623dbc
 +#define GPU_CCU_BGR_GATE        (1u << 0)
 +#define GPU_CCU_BGR_RESET       (1u << 16)
 +
++#define GPU_CCU_AHB_GATES       0x05c0
++#define GPU_CCU_AHB_GPU0        (1u << 7)
++#define GPU_CCU_MBUS_GATES      0x05e0
++#define GPU_CCU_MBUS_GPU0       (1u << 16)
++#define GPU_RCCU_PPU_BGR        0x01ac
++#define GPU_RCCU_PPU_GATE       (1u << 0)
++
++#define PPU_PWPR                0x0
++#define PPU_PWSR                0x8
++#define PPU_STATE_MASK          0xfu
++#define PPU_STATE_ON            0x8u
++#define PPU_GPU_CORE            0x1000          /* GPU_CORE PPU, after GPU_TOP's */
++
 +#define ROGUE_CR_CLK_CTRL       0x0000
 +#define ROGUE_CR_CLK_STATUS     0x0008
 +#define ROGUE_CR_CORE_ID        0x0018
@@ -95,6 +116,20 @@ index 0000000..f623dbc
 +	return v | (mux << GPU_CCU_CLK_MUX_SHIFT) | GPU_CCU_CLK_EN | GPU_CCU_CLK_UPD;
 +}
 +
++/* A PPU power policy/status word asks for or reports "on". */
++static bool
++gpu_ppu_on(uint32_t v)
++{
++	return (v & PPU_STATE_MASK) == PPU_STATE_ON;
++}
++
++/* PWPR value requesting `on` (8) or off (0), other bits kept. */
++static uint32_t
++gpu_ppu_policy(uint32_t old, bool on)
++{
++	return (old & ~PPU_STATE_MASK) | (on ? PPU_STATE_ON : 0);
++}
++
 +#ifndef A733_GPU_HOST_TEST
 +
 +static inline uint32_t rd32(vm_offset_t b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
@@ -107,8 +142,8 @@ index 0000000..f623dbc
 +a733_gpu_probe(uint32_t dcdc4_mv)
 +{
 +	DTEntry node;
-+	uintptr_t const *reg = NULL, *ccu_reg = NULL;
-+	unsigned int s1 = 0, s2 = 0;
++	uintptr_t const *reg = NULL, *ccu_reg = NULL, *ppu_reg = NULL, *rccu_reg = NULL;
++	unsigned int s1 = 0, s2 = 0, s3 = 0, s4 = 0;
 +	uint32_t on = 1;
 +	static bool done;
 +
@@ -116,43 +151,103 @@ index 0000000..f623dbc
 +	if (done || !on || SecureDTLookupEntry(NULL, "/a733-gpu", &node) != kSuccess ||
 +	    SecureDTGetProperty(node, "reg", (void const **)&reg, &s1) != kSuccess || s1 < 2 * sizeof(uintptr_t) ||
 +	    SecureDTGetProperty(node, "ccu-reg", (void const **)&ccu_reg, &s2) != kSuccess ||
-+	    s2 < 2 * sizeof(uintptr_t) || reg[1] < A733_GPU_DVFS + 0x10) {
++	    s2 < 2 * sizeof(uintptr_t) || reg[1] < A733_GPU_DVFS + 0x10 ||
++	    SecureDTGetProperty(node, "ppu-reg", (void const **)&ppu_reg, &s3) != kSuccess ||
++	    s3 < 2 * sizeof(uintptr_t) || ppu_reg[1] < PPU_GPU_CORE + 0x10 ||
++	    SecureDTGetProperty(node, "rccu-reg", (void const **)&rccu_reg, &s4) != kSuccess ||
++	    s4 < 2 * sizeof(uintptr_t)) {
 +		return;
 +	}
 +	done = true;
 +	vm_offset_t gpu = ml_io_map(reg[0], (vm_size_t)reg[1]);
 +	vm_offset_t ccu = ml_io_map(ccu_reg[0], 0x2000);
-+	if (!gpu || !ccu) {
++	vm_offset_t ppu = ml_io_map(ppu_reg[0], (vm_size_t)ppu_reg[1]);
++	vm_offset_t rccu = ml_io_map(rccu_reg[0], 0x1000);
++	if (!gpu || !ccu || !ppu || !rccu) {
 +		return;
 +	}
 +	uint32_t clk0 = rd32(ccu, GPU_CCU_CLK), bgr0 = rd32(ccu, GPU_CCU_BGR);
++	uint32_t ahb0 = rd32(ccu, GPU_CCU_AHB_GATES), mbus0 = rd32(ccu, GPU_CCU_MBUS_GATES);
++	uint32_t rppu0 = rd32(rccu, GPU_RCCU_PPU_BGR);
++	bool set_rppu = !(rppu0 & GPU_RCCU_PPU_GATE), set_ahb = !(ahb0 & GPU_CCU_AHB_GPU0);
++	bool set_mbus = !(mbus0 & GPU_CCU_MBUS_GPU0), set_top = false;
++
++	/* The PPU registers need their bus gate. */
++	if (set_rppu) {
++		wr32(rccu, GPU_RCCU_PPU_BGR, rppu0 | GPU_RCCU_PPU_GATE);
++		delay(10);
++	}
++	uint32_t top_pwpr = rd32(ppu, PPU_PWPR), top_pwsr = rd32(ppu, PPU_PWSR);
++	uint32_t core_pwsr = rd32(ppu, PPU_GPU_CORE + PPU_PWSR);
 +	printf("A733 GPU: before: CCU gpu0 clk 0x%08x bgr 0x%08x pll-gpu 0x%08x, AHB gates 0x%08x MBUS gates 0x%08x, "
-+	    "DCDC4 %u mV\n", clk0, bgr0, rd32(ccu, 0x00e0), rd32(ccu, 0x05c0), rd32(ccu, 0x05e0), dcdc4_mv);
++	    "R_PPU gate 0x%08x, GPU_TOP PWPR 0x%08x PWSR 0x%08x, GPU_CORE PWSR 0x%08x, DCDC4 %u mV\n", clk0, bgr0,
++	    rd32(ccu, 0x00e0), ahb0, mbus0, rppu0, top_pwpr, top_pwsr, core_pwsr, dcdc4_mv);
 +
-+	/* Core clock from pll-peri0-300m /1 first, then reset off and bus gate on (pvr_a733_power_on order). */
-+	wr32(ccu, GPU_CCU_CLK, gpu_ccu_clk(clk0, GPU_CCU_MUX_PERI0_300M));
-+	delay(10);
-+	wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) | GPU_CCU_BGR_RESET);
-+	delay(10);
-+	wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) | GPU_CCU_BGR_GATE);
-+	delay(100);
++	/* Power domain first (genpd order): GPU_TOP on if needed; GPU_CORE only checked. */
++	if (!gpu_ppu_on(top_pwsr)) {
++		set_top = true;
++		wr32(ppu, PPU_PWPR, gpu_ppu_policy(top_pwpr, true));
++		for (int i = 0; i < 1000 && !gpu_ppu_on(rd32(ppu, PPU_PWSR)); i++) {
++			delay(10);
++		}
++		top_pwsr = rd32(ppu, PPU_PWSR);
++		core_pwsr = rd32(ppu, PPU_GPU_CORE + PPU_PWSR);
++		printf("A733 GPU: GPU_TOP power on requested: PWSR 0x%08x, GPU_CORE PWSR 0x%08x\n", top_pwsr, core_pwsr);
++	}
++	if (!gpu_ppu_on(top_pwsr) || !gpu_ppu_on(core_pwsr)) {
++		printf("A733 GPU: power domain not on (GPU_TOP PWSR 0x%08x, GPU_CORE PWSR 0x%08x): GPU registers not touched\n",
++		    top_pwsr, core_pwsr);
++	} else {
++		/* Bus gates (ahb-gpu0, mbus-gpu0), then core clock from pll-peri0-300m /1, reset off, bus gate on. */
++		if (set_ahb) {
++			wr32(ccu, GPU_CCU_AHB_GATES, rd32(ccu, GPU_CCU_AHB_GATES) | GPU_CCU_AHB_GPU0);
++		}
++		if (set_mbus) {
++			wr32(ccu, GPU_CCU_MBUS_GATES, rd32(ccu, GPU_CCU_MBUS_GATES) | GPU_CCU_MBUS_GPU0);
++		}
++		wr32(ccu, GPU_CCU_CLK, gpu_ccu_clk(clk0, GPU_CCU_MUX_PERI0_300M));
++		delay(10);
++		wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) | GPU_CCU_BGR_RESET);
++		delay(10);
++		wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) | GPU_CCU_BGR_GATE);
++		delay(100);
 +
-+	uint64_t pbvnc = (uint64_t)rd32(gpu, ROGUE_CR_CORE_ID_PBVNC) |
-+	    ((uint64_t)rd32(gpu, ROGUE_CR_CORE_ID_PBVNC + 4) << 32);
-+	struct gpu_bvnc id;
-+	bool ok = gpu_bvnc_decode(pbvnc, &id);
-+	printf("A733 GPU: on at 300 MHz: CCU clk 0x%08x bgr 0x%08x; PBVNC 0x%016llx -> %s %u.%u.%u.%u%s; "
-+	    "CORE_ID 0x%08x, CLK_CTRL 0x%08x%08x, CLK_STATUS 0x%08x, DVFS ctrl 0x%08x\n",
-+	    rd32(ccu, GPU_CCU_CLK), rd32(ccu, GPU_CCU_BGR), pbvnc, ok ? "BVNC" : "no BVNC", id.b, id.v, id.n, id.c,
-+	    ok && id.b == 36 && id.v == 56 && id.n == 104 && id.c == 183 ? " (BXM-4-64 MC1, as expected)" : "",
-+	    rd32(gpu, ROGUE_CR_CORE_ID), rd32(gpu, ROGUE_CR_CLK_CTRL + 4), rd32(gpu, ROGUE_CR_CLK_CTRL),
-+	    rd32(gpu, ROGUE_CR_CLK_STATUS), rd32(gpu, A733_GPU_DVFS));
++		uint64_t pbvnc = (uint64_t)rd32(gpu, ROGUE_CR_CORE_ID_PBVNC) |
++		    ((uint64_t)rd32(gpu, ROGUE_CR_CORE_ID_PBVNC + 4) << 32);
++		struct gpu_bvnc id;
++		bool ok = gpu_bvnc_decode(pbvnc, &id);
++		printf("A733 GPU: on at 300 MHz: CCU clk 0x%08x bgr 0x%08x; PBVNC 0x%016llx -> %s %u.%u.%u.%u%s; "
++		    "CORE_ID 0x%08x, CLK_CTRL 0x%08x%08x, CLK_STATUS 0x%08x, DVFS ctrl 0x%08x\n",
++		    rd32(ccu, GPU_CCU_CLK), rd32(ccu, GPU_CCU_BGR), pbvnc, ok ? "BVNC" : "no BVNC", id.b, id.v, id.n, id.c,
++		    ok && id.b == 36 && id.v == 56 && id.n == 104 && id.c == 183 ? " (BXM-4-64 MC1, as expected)" : "",
++		    rd32(gpu, ROGUE_CR_CORE_ID), rd32(gpu, ROGUE_CR_CLK_CTRL + 4), rd32(gpu, ROGUE_CR_CLK_CTRL),
++		    rd32(gpu, ROGUE_CR_CLK_STATUS), rd32(gpu, A733_GPU_DVFS));
 +
-+	/* Back as it was: bus gate off, reset on, the clock register restored. */
-+	wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) & ~GPU_CCU_BGR_GATE);
-+	wr32(ccu, GPU_CCU_BGR, bgr0);
-+	wr32(ccu, GPU_CCU_CLK, clk0 | GPU_CCU_CLK_UPD);
-+	printf("A733 GPU: off again: CCU clk 0x%08x bgr 0x%08x\n", rd32(ccu, GPU_CCU_CLK), rd32(ccu, GPU_CCU_BGR));
++		/* Back as it was: bus gate off, reset on, the clock register restored, our bus gates off. */
++		wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) & ~GPU_CCU_BGR_GATE);
++		wr32(ccu, GPU_CCU_BGR, bgr0);
++		wr32(ccu, GPU_CCU_CLK, clk0 | GPU_CCU_CLK_UPD);
++		if (set_mbus) {
++			wr32(ccu, GPU_CCU_MBUS_GATES, rd32(ccu, GPU_CCU_MBUS_GATES) & ~GPU_CCU_MBUS_GPU0);
++		}
++		if (set_ahb) {
++			wr32(ccu, GPU_CCU_AHB_GATES, rd32(ccu, GPU_CCU_AHB_GATES) & ~GPU_CCU_AHB_GPU0);
++		}
++	}
++
++	if (set_top) {
++		wr32(ppu, PPU_PWPR, gpu_ppu_policy(rd32(ppu, PPU_PWPR), false));
++		for (int i = 0; i < 1000 && gpu_ppu_on(rd32(ppu, PPU_PWSR)); i++) {
++			delay(10);
++		}
++	}
++	top_pwsr = rd32(ppu, PPU_PWSR);
++	if (set_rppu) {
++		wr32(rccu, GPU_RCCU_PPU_BGR, rd32(rccu, GPU_RCCU_PPU_BGR) & ~GPU_RCCU_PPU_GATE);
++	}
++	printf("A733 GPU: off again: CCU clk 0x%08x bgr 0x%08x, AHB gates 0x%08x MBUS gates 0x%08x, GPU_TOP PWSR 0x%08x, "
++	    "R_PPU gate 0x%08x\n", rd32(ccu, GPU_CCU_CLK), rd32(ccu, GPU_CCU_BGR), rd32(ccu, GPU_CCU_AHB_GATES),
++	    rd32(ccu, GPU_CCU_MBUS_GATES), top_pwsr, rd32(rccu, GPU_RCCU_PPU_BGR));
 +}
 +
 +#endif /* !A733_GPU_HOST_TEST */

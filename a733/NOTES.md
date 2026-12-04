@@ -504,3 +504,16 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   softwareupdated, softwareupdateservicesd; marker .a733-launchd-disabled-v1, boot-arg a733disable).
   Image v18 also sets boot-arg sweetfb_hz=30. Memory note: the board has 4 GiB (DT memory
   0x40000000 + 4 GiB, reserved bl31 0x48000000 + 16 MiB); XNU uses only the top 1 GiB (0x100000000).
+- **2026-12-04, performance batch 1 (v19, not on a card yet; the only card now holds Debian):**
+  - **XNU RAM 2 GiB:** `A733_XNU_RAM_BASE` 0xC0000000, size 0x80000000 (Stage0 `xnu_payload.h`,
+    `package_xnu_a733.py`, `mkadt_a733.py` dram-base/size); was 0x100000000 + 1 GiB. Below stay BL31,
+    Stage0/payload, the 0x60000000 DMA windows and the 0xBBF11000 HDMI framebuffer; Stage0 has its own
+    stack and reads the FDT only before installing, and still checks the range against the live FDT.
+    Stage0 sources are unchanged since CI 39835724694 apart from these constants (CPU_OFF was reverted).
+  - **9999x `xnu-a733-perf.patch`:** `A733 PERF: N s: iOS frames X/s, shown Y/s, copy Z ms/frame;
+    card read/write KB/s, requests, busy %` every 30 s (a733perf=0 off).
+  - Also in v19: 9999w v6 (link events, disabled jobs) and sweetfb_hz=30 (v18 content).
+  - **Scale 2 dropped:** SpringBoard needs per-model artwork `BoundingPathBitmap-<WxH>-<pt>-<scale>x`
+    (board test #5 aborted without it); an iPhone X at 750x1624@2x has none.
+  - New info (memory notes): open PowerVR GL/GLES 3.2 (Expej, native Gallium driver, no Zink) runs on
+    the board under Debian; makes the GPU path in GPU-PLAN-RU.md shorter (eagl needs GLES).

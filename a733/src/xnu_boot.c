@@ -96,7 +96,7 @@ static void run_xnu_from_a76(const struct xnu_payload *p,
         screen_hex("XNU: GIC PREP FAILED", (uint64_t)(int64_t)gic_status);
         return;
     }
-    screen_message("XNU: INSTALLING KERNEL", "HIGH RAM 0x100000000");
+    screen_message("XNU: INSTALLING KERNEL", "RAM 0xC0000000 2 GIB");
     xnu_install(p, plan);
     /* Hand over the physical HDMI framebuffer to the XNU panic console.
      * Keep the portrait timing established by U-Boot/Stage0, but remove

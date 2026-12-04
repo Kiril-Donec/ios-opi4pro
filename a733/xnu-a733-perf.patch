@@ -1,0 +1,153 @@
+diff --git a/bsd/dev/a733_power.c b/bsd/dev/a733_power.c
+index dd83bfa..76fbf87 100644
+--- a/bsd/dev/a733_power.c
++++ b/bsd/dev/a733_power.c
+@@ -57,6 +57,8 @@ extern void a733_sd_log_panic_flush(void);
+ extern bool a733_sd_log_sync(void);
+ extern int reboot_kernel(int howto, char *message);
+ extern void a733_iokit_busy_report(unsigned int seconds);
++extern void a733_sd_perf(uint64_t *rd, uint64_t *wr, uint64_t *busy_abs, uint64_t *ops);
++extern uint64_t a733_fb_swaps, a733_fb_shown, a733_fb_present_abs;   /* SweetFramebuffer.cpp */
+ #else
+ #include <stdbool.h>
+ #include <stdint.h>
+@@ -856,6 +858,49 @@ cf_thermal_tick(void)
+ 	}
+ }
+ 
++/*
++ * One line every 30 s for performance work: frames iOS swapped and frames shown on
++ * HDMI per second, the CPU time per shown frame (scaling copy), and root-card I/O
++ * (MB/s and the share of the interval the card was busy). Counters live in
++ * SweetFramebuffer.cpp and a733_sdmmc.c.
++ */
++static void
++a733_perf_report(unsigned int secs)
++{
++	static uint64_t last_swaps, last_shown, last_present, last_rd, last_wr, last_busy, last_ops;
++	static unsigned int last_secs;
++	static int on = -1;
++	uint64_t rd, wr, busy, ops;
++
++	if (on < 0) {
++		on = 1;
++		PE_parse_boot_argn("a733perf", &on, sizeof(on));
++	}
++	if (!on || secs <= last_secs) {
++		return;
++	}
++	unsigned int dt = secs - last_secs;
++	a733_sd_perf(&rd, &wr, &busy, &ops);
++	uint64_t swaps = a733_fb_swaps - last_swaps, shown = a733_fb_shown - last_shown;
++	uint64_t present_ns, busy_ns;
++	absolutetime_to_nanoseconds(a733_fb_present_abs - last_present, &present_ns);
++	absolutetime_to_nanoseconds(busy - last_busy, &busy_ns);
++	uint64_t rd_kb = (rd - last_rd) >> 10, wr_kb = (wr - last_wr) >> 10;
++	printf("A733 PERF: %u s: iOS frames %llu.%llu/s, shown %llu.%llu/s, copy %llu.%llu ms/frame; "
++	    "card read %llu KB/s, write %llu KB/s, %llu requests, busy %llu%%\n", secs,
++	    swaps * 10 / dt / 10, swaps * 10 / dt % 10, shown * 10 / dt / 10, shown * 10 / dt % 10,
++	    shown ? present_ns / shown / 1000000 : 0, shown ? present_ns / shown / 100000 % 10 : 0,
++	    rd_kb / dt, wr_kb / dt, ops - last_ops, busy_ns / 10000000 / dt);
++	last_swaps = a733_fb_swaps;
++	last_shown = a733_fb_shown;
++	last_present = a733_fb_present_abs;
++	last_rd = rd;
++	last_wr = wr;
++	last_busy = busy;
++	last_ops = ops;
++	last_secs = secs;
++}
++
+ static void
+ pw_shutdown(void)
+ {
+@@ -911,6 +956,10 @@ pw_thread(__unused void *arg, __unused wait_result_t wr)
+ 			a733_iokit_busy_report(tick / 20);
+ 			(void)a733_sd_log_sync();
+ 		}
++		/* Every 30 s: frame rate and card I/O since the last line (boot-arg a733perf=0 off). */
++		if (tick % 600 == 0) {
++			a733_perf_report(tick / 20);
++		}
+ 		/* Once a second: start cpufreq when the card log is up (or after 60 s), then thermal. */
+ 		if (tick % 20 == 0) {
+ 			if (!cf_started && (a733_sd_log_sync() || tick >= 1200)) {
+diff --git a/bsd/dev/a733_sdmmc.c b/bsd/dev/a733_sdmmc.c
+index 60c5893..dfc409a 100644
+--- a/bsd/dev/a733_sdmmc.c
++++ b/bsd/dev/a733_sdmmc.c
+@@ -1565,6 +1565,20 @@ a733_sd_close(__unused dev_t dev, __unused int flags, __unused int devtype, __un
+ 	return 0;
+ }
+ 
++/* Root-partition I/O accounting for the periodic A733 PERF line (a733_power.c). */
++static uint64_t a733_sd_busy_abs, a733_sd_ops;
++
++void a733_sd_perf(uint64_t *rd, uint64_t *wr, uint64_t *busy_abs, uint64_t *ops);
++
++void
++a733_sd_perf(uint64_t *rd, uint64_t *wr, uint64_t *busy_abs, uint64_t *ops)
++{
++	*rd = sd.bytes_read;
++	*wr = sd.bytes_written;
++	*busy_abs = a733_sd_busy_abs;
++	*ops = a733_sd_ops;
++}
++
+ static void
+ a733_sd_strategy(buf_t bp)
+ {
+@@ -1593,6 +1607,7 @@ a733_sd_strategy(buf_t bp)
+ 	}
+ 
+ 	lck_mtx_lock(&a733_sd_lock);
++	uint64_t io_t0 = mach_absolute_time();
+ 	for (uint32_t done = 0; done < count;) {
+ 		uint64_t pos = off + done;
+ 		uint64_t lba = sd.part.start + pos / SD_SECTOR;
+@@ -1637,6 +1652,8 @@ a733_sd_strategy(buf_t bp)
+ 		    sd.bytes_read >> 20, sd.bytes_written >> 20, sd.errors);
+ 		sd.next_report = sd.bytes_read + (64ull << 20);
+ 	}
++	a733_sd_busy_abs += mach_absolute_time() - io_t0;
++	a733_sd_ops++;
+ 	lck_mtx_unlock(&a733_sd_lock);
+ 	buf_unmap(bp);
+ 
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 876c034..f76ccd4 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -41,6 +41,13 @@ extern "C" void sweet_console_retarget(vm_offset_t va);   /* osfmk/console/video
+ extern "C" void (*sweet_console_show_hook)(void);
+ extern "C" void topaz_modem_init(void);             /* iokit/Kernel/arm/TopazModem.cpp (boot-arg modem=1) */
+ extern "C" int sweet_console_copy_dirty(void *dst);
++/*
++ * A733 PERF counters, read by a733_power.c: frames iOS swapped (SwapEnd), frames
++ * copied to HDMI and the CPU time that copy took (mach absolute time units).
++ */
++extern "C" {
++uint64_t a733_fb_swaps, a733_fb_shown, a733_fb_present_abs;
++}
+ 
+ /*
+  * topaz: a surface the MDP may still be fetching counts as in use, so
+@@ -1061,7 +1068,10 @@ AppleCLCD::present(const uint8_t *rec)
+ 
+ 	/* Real CoreAnimation IOSurface frames; no Qualcomm MDP MMIO on A733. */
+ 	if (fPhys == 0xBBF11000ULL) {
++		uint64_t t0 = mach_absolute_time();
+ 		a733_cpu_present(this, rec);
++		a733_fb_present_abs += mach_absolute_time() - t0;
++		a733_fb_shown++;
+ 		return;
+ 	}
+ 
+@@ -1287,6 +1297,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			break;
+ 		}
+ 		memcpy(rec, args->structureInput, sizeof(rec));
++		a733_fb_swaps++;
+ 		fFB->swap(rec);
+ 		break;
+ 	}

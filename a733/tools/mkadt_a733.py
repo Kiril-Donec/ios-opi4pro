@@ -22,11 +22,13 @@ CNTFRQ = 24_000_000
 BOOT_CPU_MPIDR = 0x600
 SECOND_A76_MPIDR = 0x700
 
-# Conservative early-boot slice in the top 1 GiB of the 4-GiB bank.
-# This excludes U-Boot / BL31 / the candidate 0xBBF11000 framebuffer, but
-# the range still needs validation against the live firmware memory map.
-XNU_RAM_BASE = 0x100000000
-XNU_RAM_SIZE = 0x40000000
+# XNU RAM: the top 2 GiB of the 4-GiB bank (0x40000000-0x13FFFFFFF). Below it stay
+# BL31 (0x48000000), Stage0/payload (0x41000000-0x5xxxxxxx), the touch/Ethernet DMA
+# windows (0x60000000) and the U-Boot HDMI framebuffer (0xBBF11000) the display engine
+# keeps scanning. Stage0 checks the range against the live FDT before the hand-off.
+# (Was 0x100000000 + 1 GiB until v19.)
+XNU_RAM_BASE = 0xC0000000
+XNU_RAM_SIZE = 0x80000000
 FRAMEBUFFER = 0xBBF11000
 FRAMEBUFFER_SIZE = 1024 * 600 * 4
 

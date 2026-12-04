@@ -58,7 +58,7 @@ def main() -> None:
     assert b"xiaomi,sweet" not in root.prop("compatible")
     assert b"sweet,display" not in blob
     chosen = next(n for n in root.children if n.name == "chosen")
-    assert int.from_bytes(chosen.prop("dram-base"), "little") == 0x100000000
+    assert int.from_bytes(chosen.prop("dram-base"), "little") == 0xC0000000
     assert not any(n.name == "a733-sdmmc" for n in root.children)
 
     sd_root, end = parse(hw.build(sdmmc=True).serialize())

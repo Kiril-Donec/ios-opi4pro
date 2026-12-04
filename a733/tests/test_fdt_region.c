@@ -17,7 +17,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "could not read DTB\n");
         return 2;
     }
-    int high = fdt_region_usable(blob, 0x100000000ULL, 0x40000000ULL);
+    int high = fdt_region_usable(blob, 0xC0000000ULL, 0x80000000ULL);
     int source = fdt_region_usable(blob, 0x52000000ULL, 128ULL * 1024 * 1024);
     int bad = fdt_region_usable(blob, 0x48000000ULL, 0x1000000ULL);
     if (strcmp(argv[1], "static") == 0) {

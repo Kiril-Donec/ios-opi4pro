@@ -70,7 +70,7 @@ class RamdiskPackTests(unittest.TestCase):
         chosen = next(x for x in root.children if x.name == "chosen")
         mmap = next(x for x in chosen.children if x.name == "memory-map")
         self.assertEqual(mmap.prop("RAMDisk"), struct.pack("<2Q", pa, size))
-        self.assertEqual(struct.unpack("<Q", chosen.prop("dram-base"))[0], 0x100000000)
+        self.assertEqual(struct.unpack("<Q", chosen.prop("dram-base"))[0], 0xC0000000)
 
 
 class SdrootArgsTests(unittest.TestCase):

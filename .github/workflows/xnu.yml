@@ -43,6 +43,8 @@ on:
       - "a733/xnu-a733-sched-bigpref.patch"
       - "a733/xnu-a733-no-iokitd.patch"
       - "a733/xnu-a733-eth.patch"
+      - "a733/xnu-a733-perf.patch"
+      - "a733/tests/test_perf_patch.py"
       - "a733/tests/test_eth_patch.py"
       - "a733/tests/test_eth_logic.c"
       - "a733/tests/eth_kernel_stubs.h"
@@ -164,6 +166,8 @@ jobs:
           cp a733/xnu-a733-no-iokitd.patch dxb/patches/9999v-a733-no-iokitd.patch
           # gmac0 Ethernet: polled DWMAC, PHY rails, BSD ifnet en3, kernel DHCP.
           cp a733/xnu-a733-eth.patch dxb/patches/9999w-a733-eth.patch
+          # A733 PERF line every 30 s: iOS / shown frame rate, copy time, card I/O.
+          cp a733/xnu-a733-perf.patch dxb/patches/9999x-a733-perf.patch
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64.
           # topaz: Cortex-A53/A73 (ARMv8.0), so the same -mcpu as the kernel
           # (clang's apple-m1 default emits LSE atomics and LDAPR)
@@ -349,6 +353,9 @@ jobs:
               if m not in kernel:
                   raise SystemExit(f"FAIL: A733 Ethernet overlay was SKIPPED (missing {m!r})")
           print("PASS: A733 Ethernet driver found in compiled XNU Mach-O")
+          if b"A733 PERF: %u s: iOS frames" not in kernel:
+              raise SystemExit("FAIL: A733 perf report overlay was SKIPPED")
+          print("PASS: A733 perf report found in compiled XNU Mach-O")
           PY
 
       - name: Build static PID1 and HFSX root (native macOS, no Linux mount)

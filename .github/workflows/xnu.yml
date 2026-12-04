@@ -44,6 +44,7 @@ on:
       - "a733/xnu-a733-no-iokitd.patch"
       - "a733/xnu-a733-eth.patch"
       - "a733/xnu-a733-perf.patch"
+      - "a733/xnu-a733-xcode16-iig.patch"
       - "a733/tests/test_perf_patch.py"
       - "a733/tests/test_eth_patch.py"
       - "a733/tests/test_eth_logic.c"
@@ -116,9 +117,9 @@ env:
 
 jobs:
   build:
-    # macos-14 still ships Xcode 15.x: its iig matches the xnu-8796 IORPC ABI
-    # (Xcode 16's iig emits IORPC.kernelContent, which this xnu lacks)
-    runs-on: macos-14
+    # macos-14 (Xcode 15) was retired in 2026-12; Xcode 16's iig needs IORPC.kernelContent,
+    # which patch 9999y adds (a733/xnu-a733-xcode16-iig.patch)
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -168,6 +169,8 @@ jobs:
           cp a733/xnu-a733-eth.patch dxb/patches/9999w-a733-eth.patch
           # A733 PERF line every 30 s: iOS / shown frame rate, copy time, card I/O.
           cp a733/xnu-a733-perf.patch dxb/patches/9999x-a733-perf.patch
+          # Xcode 16 iig: IORPC.kernelContent (as xnu-10063), set where the kernel builds an IORPC.
+          cp a733/xnu-a733-xcode16-iig.patch dxb/patches/9999y-a733-xcode16-iig.patch
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64.
           # topaz: Cortex-A53/A73 (ARMv8.0), so the same -mcpu as the kernel
           # (clang's apple-m1 default emits LSE atomics and LDAPR)

@@ -1,0 +1,196 @@
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 4d3ea20..65f3e76 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -110,6 +110,7 @@ bsd/dev/a733_usbtouch.c			standard
+ bsd/dev/a733_power.c			standard
+ bsd/dev/a733_firstboot.c		standard
+ bsd/dev/a733_eth.c			standard
++bsd/dev/a733_gpu.c			standard
+ bsd/dev/sweet_sample.c			standard
+ bsd/dev/sweet_keys.c			standard
+ bsd/dev/sweet_touch.c			standard
+diff --git a/bsd/dev/a733_gpu.c b/bsd/dev/a733_gpu.c
+new file mode 100644
+index 0000000..319d89a
+--- /dev/null
++++ b/bsd/dev/a733_gpu.c
+@@ -0,0 +1,140 @@
++/*
++ * Allwinner A733 GPU (Imagination PowerVR BXM-4-64 MC1), first step of the
++ * iOS GPU port (a733/GPU-PLAN-RU.md, step 1): power the core on at a safe
++ * clock, read its ID registers, log them and power it off again. Nothing else
++ * talks to the GPU yet.
++ *
++ * Sequence after the vendor-kernel port bobyshamen-arch/pvr-a733 (pvr_a733.c,
++ * GPL-2.0-only OR MIT) and the BSP clock tree (ccu-sun60iw2.c):
++ *   - GPU rail AXP8191 DCDC4 is always-on/boot-on in the board DT; its voltage
++ *     is only read here (a733_power.c passes it in);
++ *   - CCU 0x0B20 "gpu0": enable bit 31, mux 26:24 (4 = pll-peri0-300m), divider
++ *     3:0 (0 = /1), bit 27 latches the update (UPD_KEY_VALUE);
++ *   - CCU 0x0B24: bus gate bit 0, reset bit 16;
++ *   - AHB (0x05C0 bit 7) and MBUS (0x05E0 bit 16) master gates are CLK_IS_CRITICAL
++ *     (already on); the PPU power domains gpu_top/gpu_core are on at reset.
++ * 300 MHz is below every OPP of the board, so the boot voltage is enough.
++ *
++ * ROGUE_CR_CORE_ID__PBVNC (0x20, 64 bit): B 63:48, V 47:32, N 31:16, C 15:0 —
++ * expected 36.56.104.183. Older cores: CORE_ID (0x18), CORE_REVISION (0x20).
++ *
++ * Boot-arg a733gpu=0 skips it.
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(A733_GPU_HOST_TEST)
++
++#ifndef A733_GPU_HOST_TEST
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <libkern/libkern.h>
++
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++#else
++#include <stdbool.h>
++#include <stdint.h>
++#endif
++
++#define GPU_CCU_CLK             0x0b20
++#define GPU_CCU_CLK_EN          (1u << 31)
++#define GPU_CCU_CLK_UPD         (1u << 27)
++#define GPU_CCU_CLK_MUX_SHIFT   24
++#define GPU_CCU_CLK_MUX_MASK    (7u << 24)
++#define GPU_CCU_CLK_DIV_MASK    0xfu
++#define GPU_CCU_MUX_PERI0_300M  4u
++#define GPU_CCU_BGR             0x0b24
++#define GPU_CCU_BGR_GATE        (1u << 0)
++#define GPU_CCU_BGR_RESET       (1u << 16)
++
++#define ROGUE_CR_CLK_CTRL       0x0000
++#define ROGUE_CR_CLK_STATUS     0x0008
++#define ROGUE_CR_CORE_ID        0x0018
++#define ROGUE_CR_CORE_ID_PBVNC  0x0020
++#define A733_GPU_DVFS           0x80000         /* Allwinner GPU DVFS block (ctrl at +0) */
++
++struct gpu_bvnc {
++	uint16_t b, v, n, c;
++};
++
++/* The PBVNC register; false if it reads as no branch (an older core, or no GPU). */
++static bool
++gpu_bvnc_decode(uint64_t pbvnc, struct gpu_bvnc *id)
++{
++	id->b = (uint16_t)(pbvnc >> 48);
++	id->v = (uint16_t)(pbvnc >> 32);
++	id->n = (uint16_t)(pbvnc >> 16);
++	id->c = (uint16_t)pbvnc;
++	return id->b != 0 && pbvnc != ~0ull;
++}
++
++/* CCU 0x0B20 value for the GPU core clock from parent `mux`, divider /1, enabled, update latched. */
++static uint32_t
++gpu_ccu_clk(uint32_t old, uint32_t mux)
++{
++	uint32_t v = old & ~(GPU_CCU_CLK_MUX_MASK | GPU_CCU_CLK_DIV_MASK);
++	return v | (mux << GPU_CCU_CLK_MUX_SHIFT) | GPU_CCU_CLK_EN | GPU_CCU_CLK_UPD;
++}
++
++#ifndef A733_GPU_HOST_TEST
++
++static inline uint32_t rd32(vm_offset_t b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
++static inline void wr32(vm_offset_t b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; }
++
++/* Called once from the power-button thread (a733_power.c) with the DCDC4 voltage, 0 if unknown. */
++void a733_gpu_probe(uint32_t dcdc4_mv);
++
++void
++a733_gpu_probe(uint32_t dcdc4_mv)
++{
++	DTEntry node;
++	uintptr_t const *reg = NULL, *ccu_reg = NULL;
++	unsigned int s1 = 0, s2 = 0;
++	uint32_t on = 1;
++	static bool done;
++
++	PE_parse_boot_argn("a733gpu", &on, sizeof(on));
++	if (done || !on || SecureDTLookupEntry(NULL, "/a733-gpu", &node) != kSuccess ||
++	    SecureDTGetProperty(node, "reg", (void const **)&reg, &s1) != kSuccess || s1 < 2 * sizeof(uintptr_t) ||
++	    SecureDTGetProperty(node, "ccu-reg", (void const **)&ccu_reg, &s2) != kSuccess ||
++	    s2 < 2 * sizeof(uintptr_t) || reg[1] < A733_GPU_DVFS + 0x10) {
++		return;
++	}
++	done = true;
++	vm_offset_t gpu = ml_io_map(reg[0], (vm_size_t)reg[1]);
++	vm_offset_t ccu = ml_io_map(ccu_reg[0], 0x2000);
++	if (!gpu || !ccu) {
++		return;
++	}
++	uint32_t clk0 = rd32(ccu, GPU_CCU_CLK), bgr0 = rd32(ccu, GPU_CCU_BGR);
++	printf("A733 GPU: before: CCU gpu0 clk 0x%08x bgr 0x%08x pll-gpu 0x%08x, AHB gates 0x%08x MBUS gates 0x%08x, "
++	    "DCDC4 %u mV\n", clk0, bgr0, rd32(ccu, 0x00e0), rd32(ccu, 0x05c0), rd32(ccu, 0x05e0), dcdc4_mv);
++
++	/* Core clock from pll-peri0-300m /1 first, then reset off and bus gate on (pvr_a733_power_on order). */
++	wr32(ccu, GPU_CCU_CLK, gpu_ccu_clk(clk0, GPU_CCU_MUX_PERI0_300M));
++	delay(10);
++	wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) | GPU_CCU_BGR_RESET);
++	delay(10);
++	wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) | GPU_CCU_BGR_GATE);
++	delay(100);
++
++	uint64_t pbvnc = (uint64_t)rd32(gpu, ROGUE_CR_CORE_ID_PBVNC) |
++	    ((uint64_t)rd32(gpu, ROGUE_CR_CORE_ID_PBVNC + 4) << 32);
++	struct gpu_bvnc id;
++	bool ok = gpu_bvnc_decode(pbvnc, &id);
++	printf("A733 GPU: on at 300 MHz: CCU clk 0x%08x bgr 0x%08x; PBVNC 0x%016llx -> %s %u.%u.%u.%u%s; "
++	    "CORE_ID 0x%08x, CLK_CTRL 0x%08x%08x, CLK_STATUS 0x%08x, DVFS ctrl 0x%08x\n",
++	    rd32(ccu, GPU_CCU_CLK), rd32(ccu, GPU_CCU_BGR), pbvnc, ok ? "BVNC" : "no BVNC", id.b, id.v, id.n, id.c,
++	    ok && id.b == 36 && id.v == 56 && id.n == 104 && id.c == 183 ? " (BXM-4-64 MC1, as expected)" : "",
++	    rd32(gpu, ROGUE_CR_CORE_ID), rd32(gpu, ROGUE_CR_CLK_CTRL + 4), rd32(gpu, ROGUE_CR_CLK_CTRL),
++	    rd32(gpu, ROGUE_CR_CLK_STATUS), rd32(gpu, A733_GPU_DVFS));
++
++	/* Back as it was: bus gate off, reset on, the clock register restored. */
++	wr32(ccu, GPU_CCU_BGR, rd32(ccu, GPU_CCU_BGR) & ~GPU_CCU_BGR_GATE);
++	wr32(ccu, GPU_CCU_BGR, bgr0);
++	wr32(ccu, GPU_CCU_CLK, clk0 | GPU_CCU_CLK_UPD);
++	printf("A733 GPU: off again: CCU clk 0x%08x bgr 0x%08x\n", rd32(ccu, GPU_CCU_CLK), rd32(ccu, GPU_CCU_BGR));
++}
++
++#endif /* !A733_GPU_HOST_TEST */
++#endif /* ARM64_BOARD_CONFIG_SWEET || A733_GPU_HOST_TEST */
+diff --git a/bsd/dev/a733_power.c b/bsd/dev/a733_power.c
+index 76fbf87..7b545b3 100644
+--- a/bsd/dev/a733_power.c
++++ b/bsd/dev/a733_power.c
+@@ -59,6 +59,7 @@ extern int reboot_kernel(int howto, char *message);
+ extern void a733_iokit_busy_report(unsigned int seconds);
+ extern void a733_sd_perf(uint64_t *rd, uint64_t *wr, uint64_t *busy_abs, uint64_t *ops);
+ extern uint64_t a733_fb_swaps, a733_fb_shown, a733_fb_present_abs;   /* SweetFramebuffer.cpp */
++extern void a733_gpu_probe(uint32_t dcdc4_mv);                          /* a733_gpu.c */
+ #else
+ #include <stdbool.h>
+ #include <stdint.h>
+@@ -391,6 +392,8 @@ cf_thermal_action(int mc)
+ #define AXP8191_IRQ_ST2         0x49
+ #define AXP8191_PRESS           (1u << 5)
+ #define AXP8191_RELEASE         (1u << 6)
++#define AXP8191_DCDC4_EN        (1u << 3)
++#define AXP8191_DC4OUT_VOL      0x15            /* GPU rail */
+ #define AXP8191_DCDC_CTL2       0x11
+ #define AXP8191_DC1SW1          (1u << 3)
+ #define AXP8191_DC1SW2          (1u << 4)
+@@ -956,6 +959,16 @@ pw_thread(__unused void *arg, __unused wait_result_t wr)
+ 			a733_iokit_busy_report(tick / 20);
+ 			(void)a733_sd_log_sync();
+ 		}
++		/* 5 s in: GPU ID probe (a733_gpu.c) with the GPU rail's voltage (AXP8191 DCDC4, reg 0x15). */
++		if (tick == 100 && pw.have[0]) {
++			uint8_t ctl = 0, code = 0;
++			uint32_t mv = 0;
++			if (twi_read(AXP8191_ADDR, AXP8191_DCDC_CTL1, &ctl) == 0 && (ctl & AXP8191_DCDC4_EN) &&
++			    twi_read(AXP8191_ADDR, AXP8191_DC4OUT_VOL, &code) == 0) {
++				mv = cf_code_mv(code);
++			}
++			a733_gpu_probe(mv);
++		}
+ 		/* Every 30 s: frame rate and card I/O since the last line (boot-arg a733perf=0 off). */
+ 		if (tick % 600 == 0) {
+ 			a733_perf_report(tick / 20);

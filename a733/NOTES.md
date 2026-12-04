@@ -527,3 +527,12 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   the restore runbook (`ref\restore-ios-card.ps1`) still writes v17; write v19 over it afterwards
   (`--expect-current 106f4a01...bec1`). If Stage0 refuses ("LIVE FDT RAM UNSAFE") or the board hangs,
   the 0xC0000000 range is not free under U-Boot: go back to the v17/v18 image.
+- **2026-12-04, GPU for iOS, step 1 (9999z `xnu-a733-gpu-probe.patch`, image v20 = v19 + this):**
+  `bsd/dev/a733_gpu.c` + ADT `/a733-gpu` (`mkadt_a733.py --gpu`, reg 0x01800000 + 0x90000, ccu-reg).
+  5 s after the power thread starts, a733_power.c reads AXP8191 DCDC4 (ctl 0x10 bit 3, voltage 0x15)
+  and calls `a733_gpu_probe(mv)`: CCU 0x0B20 gpu0 = pll-peri0-300m /1 + enable + bit 27 update,
+  0x0B24 reset bit 16 off then bus gate bit 0 on, read ROGUE_CR_CORE_ID__PBVNC (0x20, 64-bit,
+  expect 36.56.104.183), CORE_ID 0x18, CLK_CTRL/STATUS, DVFS ctrl 0x80000; then gate off, reset back,
+  clock register restored. Log lines `A733 GPU:`. Boot-arg a733gpu=0 skips it. Risk: if the PPU GPU
+  power domains are off on this board (they are on at reset on the Radxa), the register read can
+  hang the bus -> board freeze 5 s after the power thread starts; fall back to v19.

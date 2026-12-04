@@ -45,6 +45,9 @@ on:
       - "a733/xnu-a733-eth.patch"
       - "a733/xnu-a733-perf.patch"
       - "a733/xnu-a733-xcode16-iig.patch"
+      - "a733/xnu-a733-gpu-probe.patch"
+      - "a733/tests/test_gpu_probe_patch.py"
+      - "a733/tests/test_gpu_logic.c"
       - "a733/tests/test_perf_patch.py"
       - "a733/tests/test_eth_patch.py"
       - "a733/tests/test_eth_logic.c"
@@ -171,6 +174,8 @@ jobs:
           cp a733/xnu-a733-perf.patch dxb/patches/9999x-a733-perf.patch
           # Xcode 16 iig: IORPC.kernelContent (as xnu-10063), set where the kernel builds an IORPC.
           cp a733/xnu-a733-xcode16-iig.patch dxb/patches/9999y-a733-xcode16-iig.patch
+          # PowerVR GPU ID probe: power on at 300 MHz, read BVNC, power off (GPU-PLAN step 1).
+          cp a733/xnu-a733-gpu-probe.patch dxb/patches/9999z-a733-gpu-probe.patch
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64.
           # topaz: Cortex-A53/A73 (ARMv8.0), so the same -mcpu as the kernel
           # (clang's apple-m1 default emits LSE atomics and LDAPR)
@@ -359,6 +364,9 @@ jobs:
           if b"A733 PERF: %u s: iOS frames" not in kernel:
               raise SystemExit("FAIL: A733 perf report overlay was SKIPPED")
           print("PASS: A733 perf report found in compiled XNU Mach-O")
+          if b"A733 GPU: on at 300 MHz" not in kernel:
+              raise SystemExit("FAIL: A733 GPU probe overlay was SKIPPED")
+          print("PASS: A733 GPU probe found in compiled XNU Mach-O")
           PY
 
       - name: Build static PID1 and HFSX root (native macOS, no Linux mount)

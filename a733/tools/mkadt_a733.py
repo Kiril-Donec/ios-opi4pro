@@ -73,6 +73,8 @@ GMAC0_BASE = 0x04500000
 GMAC0_SIZE = 0x8000
 GMAC0_SYSCON = 0x04508000
 PIO_BASE = 0x02000000
+GPU_BASE = 0x01800000      # PowerVR BXM-4-64 MC1 (img,gpu), incl. the DVFS block at +0x80000
+GPU_SIZE = 0x90000
 ETH_DMA_BASE = 0x60100000      # 32-bit DMA window after the USB one: descriptors + buffers
 ETH_DMA_SIZE = 0x40000
 ETH_PHY_ADDR = 1
@@ -153,7 +155,7 @@ def read_product(path: Path) -> list[tuple[str, bytes]]:
 
 
 def build(*, ios_display: bool = False, sdmmc: bool = False, a76_pair: bool = False,
-          usb_touch: bool = False, a55: bool = False, power: bool = False, eth: bool = False,
+          usb_touch: bool = False, a55: bool = False, power: bool = False, eth: bool = False, gpu: bool = False,
           activation: bool = False, product: list[tuple[str, bytes]] | None = None) -> Node:
     # Opt-in ONLY: never expose an iOS display nub to the legacy Qualcomm
     # AppleCLCD driver unless the A733 CPU scanout overlay is installed.
@@ -312,6 +314,13 @@ def build(*, ios_display: bool = False, sdmmc: bool = False, a76_pair: bool = Fa
             ("ccu-reg", u64(CCU_BASE, CCU_SIZE)),
             ("dma-reg", u64(USB_DMA_BASE, USB_DMA_SIZE)),
         ]))
+    if gpu:
+        # GPU ID probe only (a733_gpu.c); no "interrupts" (see /a733-sdmmc).
+        extra.append(Node("a733-gpu", [
+            ("compatible", cstr("img,gpu")),
+            ("reg", u64(GPU_BASE, GPU_SIZE)),
+            ("ccu-reg", u64(CCU_BASE, CCU_SIZE)),
+        ]))
     if eth:
         # Polled, no "interrupts" (see /a733-sdmmc).
         extra.append(Node("a733-eth", [
@@ -375,12 +384,14 @@ def main() -> None:
                         help="/chosen security status of a dev-fused board (upstream Hactivation, Setup skip)")
     parser.add_argument("--usb-touch", action="store_true",
                         help="add /a733-usb for the USB1 OHCI touch screen driver")
+    parser.add_argument("--gpu", action="store_true",
+                        help="add /a733-gpu for the PowerVR ID probe (power on, read BVNC, power off)")
     parser.add_argument("--eth", action="store_true",
                         help="add /a733-eth for the gmac0 Ethernet driver (polled, kernel DHCP)")
     args = parser.parse_args()
     product = read_product(args.product_adt) if args.product_adt else None
     data = build(ios_display=args.ios_display, sdmmc=args.sdmmc, a76_pair=args.a76_pair,
-                 usb_touch=args.usb_touch, a55=args.a55, power=args.power, eth=args.eth,
+                 usb_touch=args.usb_touch, a55=args.a55, power=args.power, eth=args.eth, gpu=args.gpu,
                  activation=args.activation, product=product).serialize()
     args.output.write_bytes(data)
     print(f"A733 early ADT: {len(data)} bytes -> {args.output}")
@@ -394,6 +405,7 @@ def main() -> None:
     print("Power button / PSCI off node:", "ENABLED (/a733-power)" if args.power else "OFF")
     print("USB1 touch screen node:", "ENABLED (/a733-usb)" if args.usb_touch else "OFF")
     print("Ethernet gmac0 node:", "ENABLED (/a733-eth)" if args.eth else "OFF")
+    print("GPU probe node:", "ENABLED (/a733-gpu)" if args.gpu else "OFF")
     print("EXPERIMENTAL: A76 PSCI verified; A733 XNU source rebuild still required")
 
 

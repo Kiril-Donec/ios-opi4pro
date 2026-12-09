@@ -40,11 +40,12 @@ class GpuProbePatch(unittest.TestCase):
 
     def test_register_writes(self) -> None:
         # CCU: the gpu0 clock, its bus gate/reset register and the ahb-gpu0/mbus-gpu0 gates; R_CCU: the
-        # PPU bus gate; PPU: only the GPU_TOP policy register. The GPU itself is only read.
+        # PPU bus gate; PPU: only the GPU_TOP and GPU_CORE policy registers. The GPU itself is only read.
         self.assertEqual(sorted(set(re.findall(r"wr32\(ccu, (\w+),", self.code))),
                          ["GPU_CCU_AHB_GATES", "GPU_CCU_BGR", "GPU_CCU_CLK", "GPU_CCU_MBUS_GATES"])
         self.assertEqual(sorted(set(re.findall(r"wr32\(rccu, (\w+),", self.code))), ["GPU_RCCU_PPU_BGR"])
-        self.assertEqual(sorted(set(re.findall(r"wr32\(ppu, (\w+),", self.code))), ["PPU_PWPR"])
+        self.assertEqual(sorted(set(re.findall(r"wr32\(ppu, ([\w +]+),", self.code))),
+                         ["PPU_GPU_CORE + PPU_PWPR", "PPU_PWPR"])
         self.assertNotIn("wr32(gpu", self.code)
         self.assertRegex(self.code, r"#define GPU_CCU_CLK\s+0x0b20")
         self.assertRegex(self.code, r"#define GPU_CCU_BGR\s+0x0b24")
@@ -57,9 +58,18 @@ class GpuProbePatch(unittest.TestCase):
         self.assertRegex(self.code, r"#define PPU_GPU_CORE\s+0x1000")
         self.assertRegex(self.code, r"#define ROGUE_CR_CORE_ID_PBVNC\s+0x0020")
         # GPU registers are read only when both power domains report on.
-        guard = self.code.index("if (!gpu_ppu_on(top_pwsr) || !gpu_ppu_on(core_pwsr))")
-        self.assertLess(guard, self.code.index("rd32(gpu,"))
-        self.assertLess(self.code.index("wr32(ppu, PPU_PWPR, gpu_ppu_policy(top_pwpr, true))"), guard)
+        top_guard = self.code.index('if (!gpu_ppu_on(top_pwsr)) {\n\t\tprintf("A733 GPU: GPU_TOP not on')
+        core_guard = self.code.index('if (!gpu_ppu_on(core_pwsr)) {\n\t\t\tprintf("A733 GPU: GPU_CORE stayed off')
+        first_gpu_read = self.code.index("rd32(gpu,")
+        self.assertLess(top_guard, core_guard)
+        self.assertLess(core_guard, first_gpu_read)
+        self.assertLess(self.code.index("wr32(ppu, PPU_PWPR, gpu_ppu_policy(top_pwpr, true))"), top_guard)
+        # GPU_CORE: clock and reset first, then the request, both before the guard; request restored.
+        core_req = self.code.index("wr32(ppu, PPU_GPU_CORE + PPU_PWPR, gpu_ppu_policy(core_pwpr0, true))")
+        self.assertLess(self.code.index("| GPU_CCU_BGR_GATE);"), core_req)
+        self.assertLess(core_req, core_guard)
+        self.assertRegex(self.code, r"if \(set_core\) \{\s+wr32\(ppu, PPU_GPU_CORE \+ PPU_PWPR, core_pwpr0\);\s+\}\s+"
+                                    r"wr32\(ccu, GPU_CCU_BGR, rd32\(ccu, GPU_CCU_BGR\) & ~GPU_CCU_BGR_GATE\);")
         # Restored afterwards, the power domain only if this probe switched it on.
         self.assertRegex(self.code, r"wr32\(ccu, GPU_CCU_BGR, bgr0\);\s+wr32\(ccu, GPU_CCU_CLK, clk0 \| GPU_CCU_CLK_UPD\);")
         self.assertRegex(self.code, r"if \(set_top\) \{\s+wr32\(ppu, PPU_PWPR, gpu_ppu_policy\(rd32\(ppu, PPU_PWPR\), false\)\)")

@@ -554,3 +554,19 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   CI 47439220518, CI 2cpu payload reproduced (fb8a884a...7152). Payload cf3 c9cb35b0...e524, image
   `backups\card1-part1-sdroot-v21-cf3-7cpu-20261205.img` 1e97ee95...c3c6 (fsck clean), `ref/repack21.sh`.
   Same card procedure as v19; fallback v19 or `a733gpu=0`.
+- **2026-12-10, card rewritten for iOS (owner: erase it, it held Android/GPT):** Etcher wrote the UEFI
+  v59.2 64 MiB image, `a733_sdcard_layout.py apply`, clean iOS root (read-back verified 4b44e310...),
+  then v21 on partition 1. Etcher writes only the used ext4 blocks, so partition 1 hashed 640c27c9...
+  instead of a5c418d3... (all 9262 differing sectors are in free ext4 blocks); v21 written with
+  `--expect-current 640c27c9...`.
+- **Board test #22 (v21, first boot of the clean root), card log local:** first v19+ boot, so 2 GiB at
+  0xC0000000 + new Stage0 work (kernel, root mount, first-boot files, `A733 DISABLED` disabled.plist,
+  Ethernet + DHCP, CPUFREQ, THS 58-64 C, clean triple-press shutdown). **GPU probe:** R_PPU gate 1,
+  GPU_TOP PWSR 8 (on), **GPU_CORE PWSR 0 (off at boot under U-Boot)** -> "power domain not on ... GPU
+  registers not touched", nothing changed (Debian shows GPU_CORE 8 only because Linux turned it on).
+  Next probe: switch GPU_CORE (0x07066000) PWPR on after GPU_TOP, and off again. **UI stuck on the
+  Apple logo:** `A733 PERF` iOS frames 0.2/s at 120 s, otherwise 0 for 450 s; < 1000 swaps (v17:
+  3000+); SpringBoard and backboardd exec'd, never crashed, PosterBoard never started (v17: started);
+  touches reach HID. Card busy ~100 % for 210 s, idle after 240 s. Suspects: the disabled launchd jobs
+  (first boot with them; v18 content never booted) or a one-time first-boot stall; try a second boot,
+  then `a733disable=0`.

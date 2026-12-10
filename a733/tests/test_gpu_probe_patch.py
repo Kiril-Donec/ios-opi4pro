@@ -44,8 +44,20 @@ class GpuProbePatch(unittest.TestCase):
         self.assertEqual(sorted(set(re.findall(r"wr32\(ccu, (\w+),", self.code))),
                          ["GPU_CCU_AHB_GATES", "GPU_CCU_BGR", "GPU_CCU_CLK", "GPU_CCU_MBUS_GATES"])
         self.assertEqual(sorted(set(re.findall(r"wr32\(rccu, (\w+),", self.code))), ["GPU_RCCU_PPU_BGR"])
+        # PPU: policy registers of GPU_TOP/GPU_CORE and the five sun60iw2 delay registers, nothing else.
         self.assertEqual(sorted(set(re.findall(r"wr32\(ppu, ([\w +]+),", self.code))),
-                         ["PPU_GPU_CORE + PPU_PWPR", "PPU_PWPR"])
+                         ["PPU_GPU_CORE + PPU_PWPR", "PPU_PWPR", "dom + PPU_DCDR0", "dom + PPU_DCDR1",
+                          "dom + PPU_LPS0_DELAY", "dom + PPU_LPS1_DELAY", "dom + PPU_OFF2ON_DELAY", "dom + PPU_PWPR"])
+        for name, value in [("PPU_DCDR0", "0x170"), ("PPU_DCDR1", "0x174"), ("PPU_LPS0_DELAY", "0xc00"),
+                            ("PPU_LPS1_DELAY", "0xc04"), ("PPU_OFF2ON_DELAY", "0xc10"), ("PPU_ISR", "0x038"),
+                            ("PPU_AISR", "0x03c"), ("PPU_STSR", "0x018"), ("PPU_IDR0", "0xfb0"),
+                            ("A733_PPU_DCDR0", "0x1f1f1fu"), ("A733_PPU_DCDR1", "0x1f1fu"),
+                            ("A733_PPU_LPS0", "0x8080808u"), ("A733_PPU_LPS1", "0x808u"), ("A733_PPU_OFF2ON", "0x8u")]:
+            self.assertRegex(self.code, rf"#define {name}\s+{value}\s")
+        # The domain helpers only ever get GPU_TOP (0) or GPU_CORE, and the map must cover GPU_CORE's 4 KiB.
+        self.assertEqual(sorted(set(re.findall(r"gpu_ppu_(?:delays|dump|set)\(ppu, (\w+)", self.code))),
+                         ["0", "PPU_GPU_CORE"])
+        self.assertIn("ppu_reg[1] < PPU_GPU_CORE + PPU_DOMAIN_SIZE", self.code)
         self.assertNotIn("wr32(gpu", self.code)
         self.assertRegex(self.code, r"#define GPU_CCU_CLK\s+0x0b20")
         self.assertRegex(self.code, r"#define GPU_CCU_BGR\s+0x0b24")
@@ -64,10 +76,22 @@ class GpuProbePatch(unittest.TestCase):
         self.assertLess(top_guard, core_guard)
         self.assertLess(core_guard, first_gpu_read)
         self.assertLess(self.code.index("wr32(ppu, PPU_PWPR, gpu_ppu_policy(top_pwpr, true))"), top_guard)
-        # GPU_CORE: clock and reset first, then the request, both before the guard; request restored.
-        core_req = self.code.index("wr32(ppu, PPU_GPU_CORE + PPU_PWPR, gpu_ppu_policy(core_pwpr0, true))")
-        self.assertLess(self.code.index("| GPU_CCU_BGR_GATE);"), core_req)
-        self.assertLess(core_req, core_guard)
+        # Registers logged and delays set before any power request.
+        delays = self.code.index("gpu_ppu_delays(ppu, PPU_GPU_CORE);")
+        self.assertLess(self.code.index('gpu_ppu_dump(ppu, PPU_GPU_CORE, "GPU_CORE", "before");'), delays)
+        self.assertLess(self.code.index("gpu_ppu_delays(ppu, 0);"), delays)
+        self.assertLess(delays, self.code.index("wr32(ppu, PPU_PWPR, gpu_ppu_policy(top_pwpr, true))"))
+        # GPU_CORE: clock and reset first, then a fresh request OFF -> ON, both before the guard; restored.
+        core_off = self.code.index("core_off = gpu_ppu_set(ppu, PPU_GPU_CORE, false);")
+        core_on = self.code.index("(void)gpu_ppu_set(ppu, PPU_GPU_CORE, true);")
+        self.assertLess(self.code.index("| GPU_CCU_BGR_GATE);"), core_off)
+        self.assertLess(core_off, core_on)
+        self.assertLess(core_on, self.code.index('gpu_ppu_dump(ppu, PPU_GPU_CORE, "GPU_CORE", "after the request");'))
+        self.assertLess(core_on, core_guard)
+        # The helper as in the vendor driver: write, read back, poll the status (1000 x 10 us).
+        self.assertRegex(self.code, r"wr32\(ppu, dom \+ PPU_PWPR, gpu_ppu_policy\(rd32\(ppu, dom \+ PPU_PWPR\), on\)\);\s+"
+                                    r"\(void\)rd32\(ppu, dom \+ PPU_PWPR\);\s+"
+                                    r"for \(int i = 0; i < 1000 && gpu_ppu_on\(rd32\(ppu, dom \+ PPU_PWSR\)\) != on; i\+\+\)")
         self.assertRegex(self.code, r"if \(set_core\) \{\s+wr32\(ppu, PPU_GPU_CORE \+ PPU_PWPR, core_pwpr0\);\s+\}\s+"
                                     r"wr32\(ccu, GPU_CCU_BGR, rd32\(ccu, GPU_CCU_BGR\) & ~GPU_CCU_BGR_GATE\);")
         # Restored afterwards, the power domain only if this probe switched it on.
@@ -89,6 +113,7 @@ class GpuProbePatch(unittest.TestCase):
         self.assertIn("GPU_BASE = 0x01800000", tool)
         self.assertIn("GPU_SIZE = 0x90000", tool)
         self.assertIn("GPU_PPU_BASE = 0x07065000", tool)
+        self.assertIn("GPU_PPU_SIZE = 0x2000", tool)
         self.assertIn('("ppu-reg", u64(GPU_PPU_BASE, GPU_PPU_SIZE))', tool)
         self.assertIn('("rccu-reg", u64(R_CCU_BASE, 0x1000))', tool)
 

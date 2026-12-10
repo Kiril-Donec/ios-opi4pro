@@ -12,14 +12,14 @@ index 4d3ea20..65f3e76 100644
  bsd/dev/sweet_touch.c			standard
 diff --git a/bsd/dev/a733_gpu.c b/bsd/dev/a733_gpu.c
 new file mode 100644
-index 0000000..7534c69
+index 0000000..e82afba
 --- /dev/null
 +++ b/bsd/dev/a733_gpu.c
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,338 @@
 +/*
 + * Allwinner A733 GPU (Imagination PowerVR BXM-4-64 MC1), first step of the
 + * iOS GPU port (a733/GPU-PLAN-RU.md, step 1): power the core on at a safe
-+ * clock, read its ID registers, log them and power it off again. Nothing else
++ * clock, read its ID registers, log them and power it off again (the PPU delays stay set). Nothing else
 + * talks to the GPU yet.
 + *
 + * Sequence after the vendor-kernel port bobyshamen-arch/pvr-a733 (pvr_a733.c,
@@ -34,11 +34,13 @@ index 0000000..7534c69
 + *     a733/GPU-PLAN-RU.md), so they are switched on here if clear;
 + *   - PCK-600 power domains (0x07060000, 0x1000 each): GPU_TOP = #5 (0x07065000), GPU_CORE = #6.
 + *     PWPR +0 / PWSR +8, bits 3:0 = 8 on, 0 off. The vendor kernel switches GPU_TOP off in runtime
-+ *     suspend; GPU_CORE is 8 under Linux but 0 after U-Boot (board test #22) and reportedly does not
-+ *     accept software requests. GPU_TOP is powered on here if needed (genpd's sequence: PWPR = 8,
-+ *     poll PWSR); after the clock and reset GPU_CORE is given 10 ms to come on, then PWPR = 8 is
-+ *     tried (restored afterwards); if either domain is not on, the GPU registers are not touched
-+ *     (a read would hang the bus). The PPU's own bus gate is R_CCU
++ *     suspend; GPU_CORE is 8 under Linux (which never touches it: its DT node is commented out) but
++ *     after U-Boot PWSR is 0 with PWPR already 8 (board tests #22, #23), and writing 8 again changed
++ *     nothing. Both PPUs are logged (status, interrupt, delay and ID registers) and get the sun60iw2
++ *     delays of the vendor driver; GPU_TOP is powered on here if needed (genpd's sequence: PWPR = 8,
++ *     poll PWSR); after the clock and reset GPU_CORE is given 10 ms to come on, then a fresh request
++ *     OFF -> ON (original PWPR restored afterwards); if either domain is not on, the GPU registers are
++ *     not touched (a read would hang the bus). The PPU's own bus gate is R_CCU
 + *     0x1AC bit 0 ("bus-r-ppu"), also switched on if clear.
 + * 300 MHz is below every OPP of the board, so the boot voltage is enough. Everything this probe
 + * switched on is switched off again afterwards.
@@ -84,10 +86,34 @@ index 0000000..7534c69
 +#define GPU_RCCU_PPU_GATE       (1u << 0)
 +
 +#define PPU_PWPR                0x0
++#define PPU_PMER                0x004
 +#define PPU_PWSR                0x8
++#define PPU_DISR                0x010
++#define PPU_MISR                0x014
++#define PPU_STSR                0x018
++#define PPU_PWCR                0x020
++#define PPU_PTCR                0x024
++#define PPU_IMR                 0x030
++#define PPU_ISR                 0x038
++#define PPU_AISR                0x03c
++#define PPU_DCDR0               0x170
++#define PPU_DCDR1               0x174
++#define PPU_LPS0_DELAY          0xc00           /* Allwinner: logic power switch 0 delay */
++#define PPU_LPS1_DELAY          0xc04
++#define PPU_OFF2ON_DELAY        0xc10
++#define PPU_IDR0                0xfb0
++#define PPU_IIDR                0xfc8
 +#define PPU_STATE_MASK          0xfu
 +#define PPU_STATE_ON            0x8u
 +#define PPU_GPU_CORE            0x1000          /* GPU_CORE PPU, after GPU_TOP's */
++#define PPU_DOMAIN_SIZE         0x1000
++
++/* sun60iw2 delays, same for every domain (vendor pck600_domains.c, mainline sun55i-pck600.c). */
++#define A733_PPU_DCDR0          0x1f1f1fu
++#define A733_PPU_DCDR1          0x1f1fu
++#define A733_PPU_LPS0           0x8080808u
++#define A733_PPU_LPS1           0x808u
++#define A733_PPU_OFF2ON         0x8u
 +
 +#define ROGUE_CR_CLK_CTRL       0x0000
 +#define ROGUE_CR_CLK_STATUS     0x0008
@@ -137,6 +163,43 @@ index 0000000..7534c69
 +static inline uint32_t rd32(vm_offset_t b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
 +static inline void wr32(vm_offset_t b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; }
 +
++/* Every PPU register of one domain that helps to see why a transition does not happen (reads only). */
++static void
++gpu_ppu_dump(vm_offset_t ppu, uint32_t dom, const char *name, const char *when)
++{
++	printf("A733 GPU: %s PPU %s: PWPR 0x%08x PMER 0x%08x PWSR 0x%08x DISR 0x%08x MISR 0x%08x STSR 0x%08x "
++	    "PWCR 0x%08x PTCR 0x%08x IMR 0x%08x ISR 0x%08x AISR 0x%08x DCDR0 0x%08x DCDR1 0x%08x LPS 0x%08x 0x%08x "
++	    "OFF2ON 0x%08x IDR0 0x%08x IIDR 0x%08x\n", name, when, rd32(ppu, dom + PPU_PWPR), rd32(ppu, dom + PPU_PMER),
++	    rd32(ppu, dom + PPU_PWSR), rd32(ppu, dom + PPU_DISR), rd32(ppu, dom + PPU_MISR), rd32(ppu, dom + PPU_STSR),
++	    rd32(ppu, dom + PPU_PWCR), rd32(ppu, dom + PPU_PTCR), rd32(ppu, dom + PPU_IMR), rd32(ppu, dom + PPU_ISR),
++	    rd32(ppu, dom + PPU_AISR), rd32(ppu, dom + PPU_DCDR0), rd32(ppu, dom + PPU_DCDR1),
++	    rd32(ppu, dom + PPU_LPS0_DELAY), rd32(ppu, dom + PPU_LPS1_DELAY), rd32(ppu, dom + PPU_OFF2ON_DELAY),
++	    rd32(ppu, dom + PPU_IDR0), rd32(ppu, dom + PPU_IIDR));
++}
++
++/* The vendor driver's sunxi_pd_init(): transition delays (it skips GPU_CORE, whose DT node is commented out). */
++static void
++gpu_ppu_delays(vm_offset_t ppu, uint32_t dom)
++{
++	wr32(ppu, dom + PPU_DCDR0, A733_PPU_DCDR0);
++	wr32(ppu, dom + PPU_DCDR1, A733_PPU_DCDR1);
++	wr32(ppu, dom + PPU_LPS0_DELAY, A733_PPU_LPS0);
++	wr32(ppu, dom + PPU_LPS1_DELAY, A733_PPU_LPS1);
++	wr32(ppu, dom + PPU_OFF2ON_DELAY, A733_PPU_OFF2ON);
++}
++
++/* The vendor driver's set_power: new policy, read back, poll the status for up to 10 ms; returns PWSR. */
++static uint32_t
++gpu_ppu_set(vm_offset_t ppu, uint32_t dom, bool on)
++{
++	wr32(ppu, dom + PPU_PWPR, gpu_ppu_policy(rd32(ppu, dom + PPU_PWPR), on));
++	(void)rd32(ppu, dom + PPU_PWPR);
++	for (int i = 0; i < 1000 && gpu_ppu_on(rd32(ppu, dom + PPU_PWSR)) != on; i++) {
++		delay(10);
++	}
++	return rd32(ppu, dom + PPU_PWSR);
++}
++
 +/* Called once from the power-button thread (a733_power.c) with the DCDC4 voltage, 0 if unknown. */
 +void a733_gpu_probe(uint32_t dcdc4_mv);
 +
@@ -155,7 +218,7 @@ index 0000000..7534c69
 +	    SecureDTGetProperty(node, "ccu-reg", (void const **)&ccu_reg, &s2) != kSuccess ||
 +	    s2 < 2 * sizeof(uintptr_t) || reg[1] < A733_GPU_DVFS + 0x10 ||
 +	    SecureDTGetProperty(node, "ppu-reg", (void const **)&ppu_reg, &s3) != kSuccess ||
-+	    s3 < 2 * sizeof(uintptr_t) || ppu_reg[1] < PPU_GPU_CORE + 0x10 ||
++	    s3 < 2 * sizeof(uintptr_t) || ppu_reg[1] < PPU_GPU_CORE + PPU_DOMAIN_SIZE ||
 +	    SecureDTGetProperty(node, "rccu-reg", (void const **)&rccu_reg, &s4) != kSuccess ||
 +	    s4 < 2 * sizeof(uintptr_t)) {
 +		return;
@@ -185,6 +248,15 @@ index 0000000..7534c69
 +	printf("A733 GPU: before: CCU gpu0 clk 0x%08x bgr 0x%08x pll-gpu 0x%08x, AHB gates 0x%08x MBUS gates 0x%08x, "
 +	    "R_PPU gate 0x%08x, GPU_TOP PWPR 0x%08x PWSR 0x%08x, GPU_CORE PWPR 0x%08x PWSR 0x%08x, DCDC4 %u mV\n", clk0,
 +	    bgr0, rd32(ccu, 0x00e0), ahb0, mbus0, rppu0, top_pwpr, top_pwsr, core_pwpr0, core_pwsr, dcdc4_mv);
++	gpu_ppu_dump(ppu, 0, "GPU_TOP", "before");
++	gpu_ppu_dump(ppu, PPU_GPU_CORE, "GPU_CORE", "before");
++
++	/* Delays as Linux sets them at probe; kept afterwards (configuration, not power). */
++	gpu_ppu_delays(ppu, 0);
++	gpu_ppu_delays(ppu, PPU_GPU_CORE);
++	delay(100);
++	core_pwsr = rd32(ppu, PPU_GPU_CORE + PPU_PWSR);
++	printf("A733 GPU: PPU delays set (GPU_TOP, GPU_CORE): GPU_CORE PWSR 0x%08x\n", core_pwsr);
 +
 +	/* Power domain first (genpd order): GPU_TOP on if needed. GPU_CORE: see below. */
 +	if (!gpu_ppu_on(top_pwsr)) {
@@ -215,25 +287,25 @@ index 0000000..7534c69
 +		delay(100);
 +
 +		/*
-+		 * GPU_CORE sits inside GPU_TOP and is off after U-Boot (board test #22). Its PPU is said not to
-+		 * take software requests (mm2 patch 6053), so first wait for it to follow the clock and reset;
-+		 * only then ask with PWPR = 8 (restored afterwards). GPU registers are read only if it is on.
++		 * GPU_CORE sits inside GPU_TOP and is off after U-Boot with PWPR already ON (board tests #22, #23).
++		 * Writing ON again starts no transition (v22), so: wait 10 ms for it to follow the clock and reset,
++		 * then a fresh request as the vendor driver makes one, OFF and then ON (original PWPR restored
++		 * afterwards). GPU registers are read only if it is on.
 +		 */
 +		for (int i = 0; i < 1000 && !gpu_ppu_on(rd32(ppu, PPU_GPU_CORE + PPU_PWSR)); i++) {
 +			delay(10);
 +		}
-+		uint32_t core_auto = rd32(ppu, PPU_GPU_CORE + PPU_PWSR);
++		uint32_t core_auto = rd32(ppu, PPU_GPU_CORE + PPU_PWSR), core_off = core_auto;
 +		if (!gpu_ppu_on(core_auto)) {
 +			set_core = true;
-+			wr32(ppu, PPU_GPU_CORE + PPU_PWPR, gpu_ppu_policy(core_pwpr0, true));
-+			for (int i = 0; i < 1000 && !gpu_ppu_on(rd32(ppu, PPU_GPU_CORE + PPU_PWSR)); i++) {
-+				delay(10);
-+			}
++			core_off = gpu_ppu_set(ppu, PPU_GPU_CORE, false);
++			(void)gpu_ppu_set(ppu, PPU_GPU_CORE, true);
 +		}
 +		core_pwsr = rd32(ppu, PPU_GPU_CORE + PPU_PWSR);
-+		printf("A733 GPU: GPU_CORE with clock and reset released: PWSR 0x%08x%s, PWPR 0x%08x -> PWSR 0x%08x\n",
-+		    core_auto, gpu_ppu_on(core_auto) ? " (came on by itself)" : "", rd32(ppu, PPU_GPU_CORE + PPU_PWPR),
-+		    core_pwsr);
++		printf("A733 GPU: GPU_CORE with clock and reset released: PWSR 0x%08x%s; OFF -> PWSR 0x%08x, ON -> PWPR 0x%08x "
++		    "PWSR 0x%08x\n", core_auto, gpu_ppu_on(core_auto) ? " (came on by itself)" : "", core_off,
++		    rd32(ppu, PPU_GPU_CORE + PPU_PWPR), core_pwsr);
++		gpu_ppu_dump(ppu, PPU_GPU_CORE, "GPU_CORE", "after the request");
 +		if (!gpu_ppu_on(core_pwsr)) {
 +			printf("A733 GPU: GPU_CORE stayed off: GPU registers not touched\n");
 +		} else {

@@ -585,3 +585,11 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   Apple logo** (frames 0.1/s at 90 s, then 0; PosterBoard never started; no SpringBoard crash), so it
   is not a first-boot stall: v19+ content (disabled launchd jobs, 2 GiB, PERF) is next to bisect,
   e.g. v17 vs v21 with the disabled.plist removed.
+- **2026-12-11, GPU probe v23 (fresh GPU_CORE request):** the vendor PCK-600 driver (radxa/allwinner-bsp
+  `drivers/pm_domain/pck600_domains.c`, local copy `ref/gpu-research/vendor/`) programs the delays only
+  for domains that have a DT node, and the vendor sun60iw2p1.dtsi comments out both `pd_gpu_top` and
+  `pd_gpu_core`, so Linux never touches GPU_CORE and yet it is 8/8 there. Its set_power writes a NEW
+  policy and polls; rewriting PWPR = 8 over 8 (v22) starts no transition. v23: log every GPU_TOP and
+  GPU_CORE PPU register (PWPR PMER PWSR DISR MISR STSR PWCR PTCR IMR ISR AISR, delays, IDR0, IIDR) before
+  and after; set the sun60iw2 delays on both (kept); after clock + reset, if GPU_CORE is still off,
+  request OFF then ON (read back, poll 10 ms each); PBVNC only if PWSR = 8; PWPR restored.

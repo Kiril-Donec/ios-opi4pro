@@ -606,3 +606,18 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   f8f8e0a9...8031 (fsck clean), `ref/repack23.sh`. Write over v22 with `--expect-current 1d180b3b...bb4b1c`.
   Look for `A733 GPU: GPU_TOP PPU before:`, `PPU delays set`, `GPU_CORE ... OFF -> PWSR`, `after the request`,
   `GPU_CORE dynamic mode` and then `on at 300 MHz ... PBVNC` or `GPU_CORE stayed off`.
+- **Board test #24 (v23, third boot of the root), card log local:** **the UI comes up**: frames 0 until
+  ~840 s, then installd/MobileInstallationHelper start, PosterBoard exec'd (~850 s), frames 1/s at 900 s and
+  4-13/s by 2850-3060 s; the user reached the home screen and opened Settings. So "stuck on the logo" in
+  tests #22/#23 was a ~14 min stall (they were stopped at 7.5 min); cause of the wait still open.
+  Crashes: mediaserverd x3, PosterBoard x1 (sig 5, relaunched), assetsd, driverkitd. **GPU:** delays were
+  ALREADY set before the probe (DCDR0 0x1f1f1f, DCDR1 0x1f1f, LPS 0x08080808: the boot firmware sets them),
+  so the delay idea is out. GPU_CORE: PWCR 0x101 (DEV_REQ_EN + DEV_ACTIVE_EN on), DISR 0x1 (the GPU's
+  DEVACTIVE 0 is high, it asks for ON), ISR 0 and AISR 0 after static OFF->ON and after PWPR 0x100: no
+  transition completed, no DENY, policy supported, dynamic mode never acknowledged (PWSR bit 8 = 0). GPU_TOP
+  MISR 0x100, GPU_CORE MISR 0. The PPU never runs a transition at all (PCSM / power switch side?). The vendor
+  CPUS firmware (radxa/allwinner-arisc `plat_standby.c` ppu_resume(), local copy ref/gpu-research/vendor/)
+  writes ON to all 11 PPUs but for GPU_CORE (i == 6) explicitly "do not care ppu gpu core status": it does
+  not wait for its PWSR. Dump lines were cut at the console line limit (OFF2ON/IDR0/IIDR lost): split them.
+  Next: v24 dump in shorter lines; optional boot-arg mode that reads PBVNC despite PWSR 0 (bus-hang risk,
+  log is flushed every 5 s).

@@ -12,10 +12,10 @@ index 4d3ea20..65f3e76 100644
  bsd/dev/sweet_touch.c			standard
 diff --git a/bsd/dev/a733_gpu.c b/bsd/dev/a733_gpu.c
 new file mode 100644
-index 0000000..e82afba
+index 0000000..8924f71
 --- /dev/null
 +++ b/bsd/dev/a733_gpu.c
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,356 @@
 +/*
 + * Allwinner A733 GPU (Imagination PowerVR BXM-4-64 MC1), first step of the
 + * iOS GPU port (a733/GPU-PLAN-RU.md, step 1): power the core on at a safe
@@ -39,7 +39,8 @@ index 0000000..e82afba
 + *     nothing. Both PPUs are logged (status, interrupt, delay and ID registers) and get the sun60iw2
 + *     delays of the vendor driver; GPU_TOP is powered on here if needed (genpd's sequence: PWPR = 8,
 + *     poll PWSR); after the clock and reset GPU_CORE is given 10 ms to come on, then a fresh request
-+ *     OFF -> ON (original PWPR restored afterwards); if either domain is not on, the GPU registers are
++ *     OFF -> ON, and if that fails PWPR = 0x100 (dynamic mode, as the vendor A733 GPU glue writes to
++ *     0x07066000; original PWPR restored afterwards); if either domain is not on, the GPU registers are
 + *     not touched (a read would hang the bus). The PPU's own bus gate is R_CCU
 + *     0x1AC bit 0 ("bus-r-ppu"), also switched on if clear.
 + * 300 MHz is below every OPP of the board, so the boot voltage is enough. Everything this probe
@@ -105,6 +106,7 @@ index 0000000..e82afba
 +#define PPU_IIDR                0xfc8
 +#define PPU_STATE_MASK          0xfu
 +#define PPU_STATE_ON            0x8u
++#define PPU_DYNAMIC_EN          (1u << 8)       /* PWPR: the device's DEVACTIVE inputs pick the state */
 +#define PPU_GPU_CORE            0x1000          /* GPU_CORE PPU, after GPU_TOP's */
 +#define PPU_DOMAIN_SIZE         0x1000
 +
@@ -306,6 +308,22 @@ index 0000000..e82afba
 +		    "PWSR 0x%08x\n", core_auto, gpu_ppu_on(core_auto) ? " (came on by itself)" : "", core_off,
 +		    rd32(ppu, PPU_GPU_CORE + PPU_PWPR), core_pwsr);
 +		gpu_ppu_dump(ppu, PPU_GPU_CORE, "GPU_CORE", "after the request");
++		if (!gpu_ppu_on(core_pwsr)) {
++			/*
++			 * The vendor GPU glue for the A733 (gpu-sunxi-platform.c, sunxi_ppu_enable_gpu(), FPGA builds)
++			 * writes 0x100 to this PPU: dynamic mode with policy OFF, so the GPU's own activity signals
++			 * power the domain. Tried second, with the clock running and reset released.
++			 */
++			set_core = true;
++			wr32(ppu, PPU_GPU_CORE + PPU_PWPR, PPU_DYNAMIC_EN);
++			(void)rd32(ppu, PPU_GPU_CORE + PPU_PWPR);
++			for (int i = 0; i < 1000 && !gpu_ppu_on(rd32(ppu, PPU_GPU_CORE + PPU_PWSR)); i++) {
++				delay(10);
++			}
++			core_pwsr = rd32(ppu, PPU_GPU_CORE + PPU_PWSR);
++			printf("A733 GPU: GPU_CORE dynamic mode (PWPR 0x100, as the vendor GPU glue): PWSR 0x%08x\n", core_pwsr);
++			gpu_ppu_dump(ppu, PPU_GPU_CORE, "GPU_CORE", "in dynamic mode");
++		}
 +		if (!gpu_ppu_on(core_pwsr)) {
 +			printf("A733 GPU: GPU_CORE stayed off: GPU registers not touched\n");
 +		} else {

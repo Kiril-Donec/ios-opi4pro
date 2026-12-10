@@ -88,6 +88,15 @@ class GpuProbePatch(unittest.TestCase):
         self.assertLess(core_off, core_on)
         self.assertLess(core_on, self.code.index('gpu_ppu_dump(ppu, PPU_GPU_CORE, "GPU_CORE", "after the request");'))
         self.assertLess(core_on, core_guard)
+        # Second try, vendor GPU glue: dynamic mode (PWPR = 0x100) after the OFF -> ON request, before the guard.
+        self.assertRegex(self.code, r"#define PPU_DYNAMIC_EN\s+\(1u << 8\)")
+        dynamic = self.code.index("wr32(ppu, PPU_GPU_CORE + PPU_PWPR, PPU_DYNAMIC_EN);")
+        self.assertLess(core_on, dynamic)
+        self.assertLess(dynamic, core_guard)
+        second = re.search(r"if \(!gpu_ppu_on\(core_pwsr\)\) \{\s+set_core = true;\s+wr32\(ppu, PPU_GPU_CORE \+ PPU_PWPR, "
+                           r"PPU_DYNAMIC_EN\);", self.code)
+        self.assertIsNotNone(second)
+        self.assertLess(core_on, second.start())
         # The helper as in the vendor driver: write, read back, poll the status (1000 x 10 us).
         self.assertRegex(self.code, r"wr32\(ppu, dom \+ PPU_PWPR, gpu_ppu_policy\(rd32\(ppu, dom \+ PPU_PWPR\), on\)\);\s+"
                                     r"\(void\)rd32\(ppu, dom \+ PPU_PWPR\);\s+"

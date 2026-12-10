@@ -575,3 +575,13 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   `backups\card1-part1-sdroot-v22-cf3-7cpu-20261210.img` 1d180b3b...bb4b1c (fsck clean), `ref/repack22.sh`.
   Write over v21 with `--expect-current 1e97ee95...c3c6`. Look for `A733 GPU: GPU_CORE with clock and
   reset released` and then either `on at 300 MHz ... PBVNC` or `GPU_CORE stayed off`.
+- **Board test #23 (v22, second boot of the root), card log local:** GPU_CORE PWPR was already 0x8
+  (policy ON) with PWSR 0x0 at boot; clock + reset released, 10 ms, PWPR = 8 again, 10 ms: PWSR stayed
+  0 -> "GPU_CORE stayed off: GPU registers not touched", restored, no hang. So the GPU_CORE PPU holds
+  an ON request it does not complete. Linux's pck600 probe programs every domain's delays (DCDR0
+  0x170 = 0x1f1f1f, DCDR1 0x174 = 0x1f1f, 0xc00 = 0x8080808, 0xc04 = 0x808, 0xc10 = 0x8; A733 has no
+  PPU reset/clock in that driver) -> next probe: log the GPU_CORE PPU status/interrupt and delay
+  registers, program the delays as Linux does, then re-request OFF -> ON. **UI again stuck on the
+  Apple logo** (frames 0.1/s at 90 s, then 0; PosterBoard never started; no SpringBoard crash), so it
+  is not a first-boot stall: v19+ content (disabled launchd jobs, 2 GiB, PERF) is next to bisect,
+  e.g. v17 vs v21 with the disabled.plist removed.

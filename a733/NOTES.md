@@ -595,3 +595,14 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   request OFF then ON (read back, poll 10 ms each); if still off, PWPR = 0x100 (dynamic mode: the vendor
   A733 GPU glue `gpu-sunxi-platform.c` sunxi_ppu_enable_gpu(), FPGA builds, writes 0x100 to 0x07066000);
   PBVNC only if PWSR = 8; PWPR restored. The User Manual has no PPU registers (only the range and S_PPU gate).
+  Bit meanings for reading the log: Arm SCP-firmware `module/ppu_v1/include/ppu_v1.h` (local copy
+  `ref/gpu-research/arm-scp/`): PWPR bit 8 DYNAMIC_EN, 12 OFF_LOCK_EN; PWSR bit 8 dynamic accepted, 12 locked;
+  ISR bit 0 STA_POLICY_TRN, 1 STA_ACCEPT, 2 STA_DENY, 5 DYN_POLICY_MIN, 7 OTHER, 18:8 DEVACTIVE edges;
+  AISR bit 0 UNSPT_POLICY, 1/2 DYN_ACCEPT/DENY; DISR 10:0 DEVACTIVE inputs; PWCR 7:0 DEV_REQ_EN,
+  18:8 DEV_ACTIVE_EN (if 0, dynamic mode cannot see the GPU's activity); IDR0 7:4 op modes.
+  Arm's own order for a device domain (mod_ppu_v1.c): static ON, then dynamic enable with minimum OFF.
+- **2026-12-10, image v23 built:** commit f7fe865, kernel CI 48579329875, CI 2cpu payload reproduced
+  (73d00d3d...145e). Payload cf3 e2aaac59...69e3, image `backups\card1-part1-sdroot-v23-cf3-7cpu-20261210.img`
+  f8f8e0a9...8031 (fsck clean), `ref/repack23.sh`. Write over v22 with `--expect-current 1d180b3b...bb4b1c`.
+  Look for `A733 GPU: GPU_TOP PPU before:`, `PPU delays set`, `GPU_CORE ... OFF -> PWSR`, `after the request`,
+  `GPU_CORE dynamic mode` and then `on at 300 MHz ... PBVNC` or `GPU_CORE stayed off`.

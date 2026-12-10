@@ -570,3 +570,8 @@ See `a733/V4-XNU.md` for address bounds and safety assumptions. Do not risk the 
   touches reach HID. Card busy ~100 % for 210 s, idle after 240 s. Suspects: the disabled launchd jobs
   (first boot with them; v18 content never booted) or a one-time first-boot stall; try a second boot,
   then `a733disable=0`.
+- **2026-12-10, image v22 built (GPU_CORE bring-up):** commit 976057e, kernel CI 48435304448, CI 2cpu
+  payload reproduced (b8692c44...2a41). Payload cf3 d51c7c21...dbe8, image
+  `backups\card1-part1-sdroot-v22-cf3-7cpu-20261210.img` 1d180b3b...bb4b1c (fsck clean), `ref/repack22.sh`.
+  Write over v21 with `--expect-current 1e97ee95...c3c6`. Look for `A733 GPU: GPU_CORE with clock and
+  reset released` and then either `on at 300 MHz ... PBVNC` or `GPU_CORE stayed off`.
